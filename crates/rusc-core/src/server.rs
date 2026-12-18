@@ -1,0 +1,134 @@
+//! Atende clientes (interface e, futuramente, a extensão) pelo protocolo `rusc-ipc`.
+
+use rusc_ipc::transport::Listener;
+use rusc_ipc::{
+    PROTOCOL_VERSION, Request, RequestEnvelope, ResponseData, ServerMessage, read_message,
+    write_message,
+};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+
+use crate::Engine;
+
+/// Aceita conexões até `shutdown` disparar.
+pub async fn serve(engine: Engine, mut listener: Listener, shutdown: CancellationToken) {
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            conn = listener.accept() => match conn {
+                Ok(stream) => {
+                    debug!("cliente conectado");
+                    tokio::spawn(handle_client(engine.clone(), stream, shutdown.clone()));
+                }
+                Err(e) => {
+                    warn!("falha ao aceitar conexão: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    }
+}
+
+/// Conversa com um cliente: lê pedidos, responde e repassa eventos.
+pub async fn handle_client<S>(engine: Engine, stream: S, shutdown: CancellationToken)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (tx, mut rx) = mpsc::channel::<ServerMessage>(256);
+
+    let writer_task = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Err(e) = write_message(&mut writer, &msg).await {
+                debug!("cliente desconectou: {e}");
+                break;
+            }
+        }
+    });
+
+    let mut events = engine.subscribe();
+    let ev_tx = tx.clone();
+    let forward_task = tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if ev_tx.send(ServerMessage::Event { event }).await.is_err() {
+                        break;
+                    }
+                }
+                // Cliente lento: perde atualizações intermediárias, sem problema.
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    loop {
+        let msg = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            m = read_message::<_, RequestEnvelope>(&mut reader) => m,
+        };
+        let env = match msg {
+            Ok(Some(env)) => env,
+            Ok(None) => break,
+            Err(e) => {
+                warn!("mensagem inválida do cliente: {e}");
+                break;
+            }
+        };
+        let reply = dispatch(&engine, env.id, env.request, &shutdown).await;
+        if tx.send(reply).await.is_err() {
+            break;
+        }
+    }
+
+    forward_task.abort();
+    drop(tx);
+    let _ = writer_task.await;
+    debug!("conexão encerrada");
+}
+
+async fn dispatch(
+    engine: &Engine,
+    id: u64,
+    req: Request,
+    shutdown: &CancellationToken,
+) -> ServerMessage {
+    let result: anyhow::Result<ResponseData> = async {
+        Ok(match req {
+            Request::Hello { client, protocol } => {
+                info!("cliente \"{client}\" conectado (protocolo {protocol})");
+                ResponseData::Hello {
+                    server_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    protocol: PROTOCOL_VERSION,
+                }
+            }
+            Request::Add(add) => ResponseData::Download(engine.add(add)?),
+            Request::List => ResponseData::Downloads(engine.list()?),
+            Request::Pause { id } => ResponseData::Download(engine.pause(id).await?),
+            Request::Resume { id } => ResponseData::Download(engine.resume(id)?),
+            Request::Remove { id, delete_file } => {
+                engine.remove(id, delete_file).await?;
+                ResponseData::Ok
+            }
+            Request::RefreshUrl { id, url } => {
+                ResponseData::Download(engine.refresh_url(id, &url).await?)
+            }
+            Request::GetSettings => ResponseData::Settings(engine.settings()),
+            Request::SetSettings(patch) => ResponseData::Settings(engine.set_settings(patch)?),
+            Request::Shutdown => {
+                info!("encerramento pedido por um cliente");
+                shutdown.cancel();
+                ResponseData::Ok
+            }
+        })
+    }
+    .await;
+    match result {
+        Ok(data) => ServerMessage::ok(id, data),
+        Err(e) => ServerMessage::err(id, format!("{e:#}")),
+    }
+}

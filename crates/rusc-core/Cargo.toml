@@ -1,0 +1,39 @@
+[package]
+name = "rusc-core"
+description = "Núcleo do Rusc Downloader: motor de download, fila e estado persistente"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "rusc_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rusc-core"
+path = "src/main.rs"
+
+[dependencies]
+rusc-ipc.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+percent-encoding.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

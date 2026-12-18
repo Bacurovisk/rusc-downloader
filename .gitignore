@@ -1,0 +1,16 @@
+/target/
+**/*.rs.bk
+*.pdb
+
+# Banco/arquivos gerados em testes manuais
+*.db
+*.db-wal
+*.db-shm
+*.rusc-part
+
+# Editores e SO
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

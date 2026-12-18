@@ -1,0 +1,6 @@
+# Toolchain fixa para builds reproduzíveis (CI e máquina local usam a mesma versão).
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc"]
+profile = "minimal"

@@ -1,0 +1,146 @@
+// Janela principal do Rusc Downloader.
+// Só exibe estado e envia comandos: quem baixa é o núcleo (rusc-core).
+
+import { Button, LineEdit, ListView, ProgressIndicator, SpinBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
+
+export struct DownloadItem {
+    id: int,
+    name: string,
+    detail: string,
+    progress: float,
+    can-pause: bool,
+    can-resume: bool,
+    failed: bool,
+}
+
+export component MainWindow inherits Window {
+    title: "Rusc Downloader";
+    preferred-width: 820px;
+    preferred-height: 520px;
+    min-width: 560px;
+    min-height: 320px;
+
+    in property <[DownloadItem]> downloads;
+    in property <string> status-text: "Conectando ao núcleo...";
+    in-out property <string> new-url;
+    in-out property <int> speed-limit-kib;
+
+    callback add-url(string);
+    callback pause(int);
+    callback resume(int);
+    callback remove(int);
+    callback refresh-url(int, string);
+    callback apply-speed-limit(int);
+
+    VerticalBox {
+        HorizontalBox {
+            padding: 0px;
+            LineEdit {
+                placeholder-text: "Cole o link do download (http/https) e tecle Enter";
+                text <=> root.new-url;
+                accepted(text) => {
+                    root.add-url(text);
+                }
+            }
+
+            Button {
+                text: "Adicionar";
+                primary: true;
+                clicked => {
+                    root.add-url(root.new-url);
+                }
+            }
+        }
+
+        ListView {
+            for item in root.downloads: Rectangle {
+                height: 72px;
+                border-width: 1px;
+                border-color: #88888840;
+                border-radius: 4px;
+
+                HorizontalBox {
+                    VerticalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        Text {
+                            text: item.name;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+
+                        ProgressIndicator {
+                            progress: item.progress;
+                            height: 6px;
+                        }
+
+                        Text {
+                            text: item.detail;
+                            font-size: 11px;
+                            color: item.failed ? #c62828 : #808080;
+                            overflow: elide;
+                        }
+                    }
+
+                    Button {
+                        text: item.can-pause ? "Pausar" : "Retomar";
+                        enabled: item.can-pause || item.can-resume;
+                        clicked => {
+                            if (item.can-pause) {
+                                root.pause(item.id);
+                            } else {
+                                root.resume(item.id);
+                            }
+                        }
+                    }
+
+                    // Usa o link colado no campo de cima para retomar um link expirado.
+                    if item.can-resume: Button {
+                        text: "Atualizar link";
+                        clicked => {
+                            root.refresh-url(item.id, root.new-url);
+                        }
+                    }
+
+                    Button {
+                        text: "Remover";
+                        clicked => {
+                            root.remove(item.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalBox {
+            padding: 0px;
+            Text {
+                text: "Limite (KiB/s, 0 = sem limite):";
+                vertical-alignment: center;
+            }
+
+            SpinBox {
+                minimum: 0;
+                maximum: 1000000;
+                value <=> root.speed-limit-kib;
+                width: 140px;
+            }
+
+            Button {
+                text: "Aplicar";
+                clicked => {
+                    root.apply-speed-limit(root.speed-limit-kib);
+                }
+            }
+
+            Text {
+                text: root.status-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                color: #808080;
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "rusc-ui"
+description = "Janela do Rusc Downloader (Slint); cliente do núcleo via IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rusc-ipc.workspace = true
+anyhow.workspace = true
+slint.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[lints]
+workspace = true
