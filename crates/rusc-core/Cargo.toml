@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+build = "build.rs"
+
 [lib]
 name = "rusc_core"
 path = "src/lib.rs"

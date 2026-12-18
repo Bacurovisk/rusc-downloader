@@ -19,7 +19,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs"] }
 tokio-util = "0.7"
 futures-util = "0.3"
-# HTTP/1.1 + rustls (padrão do reqwest 0.13). Sem OpenSSL/SChannel.
+# HTTP/1.1 + rustls (provedor aws-lc-rs, padrão do reqwest 0.13). Sem OpenSSL/SChannel.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "system-proxy", "charset"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 percent-encoding = "2"
