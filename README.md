@@ -24,7 +24,7 @@ Leve no uso de memória, com interface simples e direta.
 | Limite global de velocidade | ✅ |
 | "Atualizar link" para retomar links expirados | ✅ |
 | Mark-of-the-Web nos arquivos baixados | ✅ |
-| Janela básica (Slint) | ✅ |
+| Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 
 ### Planejado (v0.2+)
@@ -134,6 +134,14 @@ frente a que já está aberta); o botão direito tem **Abrir janela**, **Pausar 
 Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas mostra a janela.
 No build de release o núcleo não abre console; o log vai para
 `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
+
+### Janela
+
+Cada download mostra progresso, velocidade e tempo restante, com **Pausar/Retomar**,
+**Atualizar link** (para links expirados) e **Remover**. Nos concluídos aparecem
+**Abrir** (abre o arquivo no programa padrão) e **Abrir pasta** (abre o Explorer com o
+arquivo selecionado). Erros aparecem no rodapé e somem quando a próxima ação dá certo
+ou após alguns segundos. Fechar a janela não interrompe os downloads.
 
 ## Licença
 
