@@ -27,6 +27,8 @@ enum UiUpdate {
     Remove(DownloadId),
     Settings(Settings),
     Status(String),
+    /// Trazer a janela para a frente (pedido do ícone na bandeja).
+    Show,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -99,6 +101,22 @@ fn main() -> anyhow::Result<()> {
             }));
         });
     }
+    {
+        let weak = window.as_weak();
+        window.on_open_file(move |path| {
+            if let Err(e) = open_file(path.as_str()) {
+                show_error(&weak, format!("Erro ao abrir o arquivo: {e}"));
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_open_folder(move |path| {
+            if let Err(e) = open_folder(path.as_str()) {
+                show_error(&weak, format!("Erro ao abrir a pasta: {e}"));
+            }
+        });
+    }
     drop(cmd_tx);
 
     let weak = window.as_weak();
@@ -140,8 +158,20 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::Settings(s) => {
                 w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
             }
-            UiUpdate::Status(text) => w.set_status_text(text.into()),
+            UiUpdate::Status(text) => set_status(&w, text),
+            UiUpdate::Show => bring_to_front(&w),
         }
+    });
+}
+
+/// Mostra, desminimiza e dá foco à janela. O núcleo libera o foco para nós
+/// (`AllowSetForegroundWindow`) antes de pedir, então o Windows permite.
+fn bring_to_front(w: &MainWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    let _ = w.show();
+    w.window().with_winit_window(|win| {
+        win.set_minimized(false);
+        win.focus_window();
     });
 }
 
@@ -164,6 +194,84 @@ fn to_item(d: &DownloadInfo) -> DownloadItem {
         ),
         can_resume: d.status.is_resumable_by_user(),
         failed: d.status == DownloadStatus::Failed,
+        completed: d.status == DownloadStatus::Completed,
+        path: std::path::Path::new(&d.dir)
+            .join(&d.file_name)
+            .to_string_lossy()
+            .into_owned()
+            .into(),
+    }
+}
+
+/// Quanto tempo uma mensagem de erro fica no rodapé.
+const ERROR_TTL: Duration = Duration::from_secs(8);
+
+/// Troca o texto do rodapé. Erros somem sozinhos depois de [`ERROR_TTL`]
+/// (se ninguém tiver escrito outra coisa por cima).
+fn set_status(w: &MainWindow, text: String) {
+    let is_error = text.starts_with("Erro");
+    w.set_status_text(text.clone().into());
+    if is_error {
+        let weak = w.as_weak();
+        slint::Timer::single_shot(ERROR_TTL, move || {
+            if let Some(w) = weak.upgrade() {
+                if w.get_status_text() == text.as_str() {
+                    w.set_status_text(STATUS_OK.into());
+                }
+            }
+        });
+    }
+}
+
+/// Mostra um erro a partir da própria thread da interface.
+fn show_error(weak: &Weak<MainWindow>, text: String) {
+    if let Some(w) = weak.upgrade() {
+        set_status(&w, text);
+    }
+}
+
+/// Texto do rodapé quando está tudo bem.
+const STATUS_OK: &str = "Conectado";
+
+/// Abre o arquivo com o programa padrão do Windows.
+fn open_file(path: &str) -> std::io::Result<()> {
+    if !std::path::Path::new(path).exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "o arquivo não existe mais",
+        ));
+    }
+    let mut cmd = std::process::Command::new(if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    });
+    cmd.arg(path).spawn().map(|_| ())
+}
+
+/// Abre o Explorer na pasta do arquivo, com ele selecionado.
+fn open_folder(path: &str) -> std::io::Result<()> {
+    let file = std::path::Path::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer");
+        if file.exists() {
+            // `/select,"C:\pasta\arquivo"` precisa chegar sem as aspas
+            // reescapadas pelo Rust, por isso `raw_arg`.
+            cmd.raw_arg(format!("/select,\"{path}\""));
+        } else if let Some(dir) = file.parent() {
+            cmd.arg(dir);
+        }
+        cmd.spawn().map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = file.parent().unwrap_or(file);
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
     }
 }
 
@@ -193,7 +301,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
                 continue;
             }
         };
-        apply(&weak, UiUpdate::Status("Conectado".into()));
+        apply(&weak, UiUpdate::Status(STATUS_OK.into()));
 
         let (mut reader, mut writer) = tokio::io::split(stream);
         // Leitura numa tarefa própria: `read_message` não pode ser
@@ -264,12 +372,16 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
         ServerMessage::Response { error: Some(e), .. } => {
             apply(weak, UiUpdate::Status(format!("Erro: {e}")))
         }
-        ServerMessage::Response { data: Some(d), .. } => match d {
-            ResponseData::Downloads(list) => apply(weak, UiUpdate::Replace(list)),
-            ResponseData::Download(info) => apply(weak, UiUpdate::Upsert(info)),
-            ResponseData::Settings(s) => apply(weak, UiUpdate::Settings(s)),
-            ResponseData::Hello { .. } | ResponseData::Ok => {}
-        },
+        ServerMessage::Response { data: Some(d), .. } => {
+            // Uma ação deu certo: tira do rodapé o erro (ou o "Verificando...") anterior.
+            apply(weak, UiUpdate::Status(STATUS_OK.into()));
+            match d {
+                ResponseData::Downloads(list) => apply(weak, UiUpdate::Replace(list)),
+                ResponseData::Download(info) => apply(weak, UiUpdate::Upsert(info)),
+                ResponseData::Settings(s) => apply(weak, UiUpdate::Settings(s)),
+                ResponseData::Hello { .. } | ResponseData::Ok => {}
+            }
+        }
         ServerMessage::Response { .. } => {}
         ServerMessage::Event { event } => match event {
             Event::DownloadAdded { download } | Event::DownloadUpdated { download } => {
@@ -277,6 +389,12 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             }
             Event::DownloadRemoved { id } => apply(weak, UiUpdate::Remove(id)),
             Event::SettingsChanged { settings } => apply(weak, UiUpdate::Settings(settings)),
+            Event::ShowWindow => apply(weak, UiUpdate::Show),
+            // Usuário escolheu "Sair" na bandeja: fecha a janela também, senão
+            // ela iniciaria o núcleo de novo ao perder a conexão.
+            Event::ShuttingDown => {
+                let _ = slint::quit_event_loop();
+            }
         },
     }
 }

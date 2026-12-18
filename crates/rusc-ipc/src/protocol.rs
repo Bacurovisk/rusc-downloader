@@ -149,6 +149,8 @@ pub enum Request {
     },
     GetSettings,
     SetSettings(SettingsPatch),
+    /// Mostra a janela (abre `rusc-ui` se nenhuma estiver conectada).
+    ShowWindow,
     /// Encerra o núcleo (salvando o progresso).
     Shutdown,
 }
@@ -179,10 +181,22 @@ pub enum ResponseData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    DownloadAdded { download: DownloadInfo },
-    DownloadUpdated { download: DownloadInfo },
-    DownloadRemoved { id: DownloadId },
-    SettingsChanged { settings: Settings },
+    DownloadAdded {
+        download: DownloadInfo,
+    },
+    DownloadUpdated {
+        download: DownloadInfo,
+    },
+    DownloadRemoved {
+        id: DownloadId,
+    },
+    SettingsChanged {
+        settings: Settings,
+    },
+    /// Pede para a janela aparecer na frente (ex.: clique duplo no ícone da bandeja).
+    ShowWindow,
+    /// O núcleo está encerrando (ex.: "Sair" na bandeja); a janela deve fechar.
+    ShuttingDown,
 }
 
 /// Mensagem do núcleo para o cliente.
@@ -264,6 +278,12 @@ mod tests {
             ServerMessage::err(2, "falhou"),
             ServerMessage::Event {
                 event: Event::DownloadRemoved { id: 9 },
+            },
+            ServerMessage::Event {
+                event: Event::ShowWindow,
+            },
+            ServerMessage::Event {
+                event: Event::ShuttingDown,
             },
         ];
         for m in msgs {

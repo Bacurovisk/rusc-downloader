@@ -1,16 +1,32 @@
-//! Processo do núcleo: roda em segundo plano, guarda o estado e executa os
-//! downloads. A janela (`rusc-ui`) é só um cliente e pode ser fechada à vontade.
+//! Processo do núcleo: roda em segundo plano (ícone na bandeja), guarda o
+//! estado e executa os downloads. A janela (`rusc-ui`) é só um cliente e pode
+//! ser fechada à vontade.
 //!
-//! Variáveis de ambiente úteis no desenvolvimento:
+//! Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas
+//! mostra a janela do que já está rodando.
+//!
+//! No build de release não há janela de console; o log vai para
+//! `rusc-core.log` na pasta de dados. Variáveis úteis no desenvolvimento:
 //! * `RUST_LOG=debug` — mais detalhes no log;
-//! * `RUSC_DATA_DIR=C:\pasta` — onde fica o banco `rusc.db`.
+//! * `RUSC_DATA_DIR=C:\pasta` — onde ficam o banco `rusc.db` e o log.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
+mod tray;
 
 use anyhow::{Context, Result};
 use rusc_core::{Engine, Store, http, server};
-use rusc_ipc::transport::Listener;
-use std::path::PathBuf;
+use rusc_ipc::transport::{self, Listener};
+use rusc_ipc::{Request, RequestEnvelope, ServerMessage, read_message, write_message};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 fn data_dir() -> Result<PathBuf> {
@@ -25,17 +41,58 @@ fn data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+/// Log no terminal quando houver um; senão (release, sem console) num
+/// arquivo que recomeça a cada execução para não crescer sem limite.
+fn init_log(dir: &Path) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    if std::io::stderr().is_terminal() {
+        builder.init();
+    } else if let Ok(file) = std::fs::File::create(dir.join("rusc-core.log")) {
+        builder
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .init();
+    }
+}
 
-    // Abre o canal antes de tudo: se outro núcleo já estiver rodando, sai aqui.
-    let listener = Listener::bind()
-        .context("não foi possível abrir o canal IPC (o núcleo já está em execução?)")?;
+fn main() -> ExitCode {
+    let dir = match data_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    init_log(&dir);
+    match run(&dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            error!("{e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    let dir = data_dir()?;
+fn run(dir: &Path) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("falha ao iniciar o runtime")?;
+    let _guard = rt.enter();
+
+    // Abre o canal antes de tudo: é ele que garante a instância única.
+    let listener = match Listener::bind() {
+        Ok(l) => l,
+        Err(e) => {
+            if rt.block_on(ask_running_core_to_show_window()).is_ok() {
+                info!("o núcleo já está em execução; janela dele solicitada");
+                return Ok(());
+            }
+            return Err(e).context("não foi possível abrir o canal IPC");
+        }
+    };
+
     let store = Store::open(&dir.join("rusc.db"))?;
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
     engine.start()?;
@@ -44,16 +101,111 @@ async fn main() -> Result<()> {
     let shutdown = CancellationToken::new();
     {
         let shutdown = shutdown.clone();
-        tokio::spawn(async move {
+        rt.spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
                 info!("Ctrl+C recebido, encerrando...");
                 shutdown.cancel();
             }
         });
     }
+    let server = rt.spawn(server::serve(engine.clone(), listener, shutdown.clone()));
 
-    server::serve(engine.clone(), listener, shutdown).await;
-    engine.shutdown().await;
+    wait_for_shutdown(&rt, &engine, &shutdown);
+
+    rt.block_on(async {
+        let _ = server.await;
+        engine.shutdown().await;
+    });
     info!("núcleo encerrado; progresso salvo");
     Ok(())
+}
+
+/// Segunda instância: pede ao núcleo que já roda para mostrar a janela.
+async fn ask_running_core_to_show_window() -> Result<()> {
+    #[cfg(windows)]
+    tray::allow_foreground();
+    let stream = transport::connect().await?;
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let env = RequestEnvelope {
+        id: 1,
+        request: Request::ShowWindow,
+    };
+    write_message(&mut writer, &env).await?;
+    // Espera a resposta (eventos podem chegar antes dela).
+    while let Some(msg) = read_message::<_, ServerMessage>(&mut reader).await? {
+        if let ServerMessage::Response { error, .. } = msg {
+            return match error {
+                Some(e) => Err(anyhow::anyhow!(e)),
+                None => Ok(()),
+            };
+        }
+    }
+    anyhow::bail!("o núcleo fechou a conexão")
+}
+
+/// Fica no ícone da bandeja até alguém pedir para sair.
+#[cfg(windows)]
+fn wait_for_shutdown(rt: &Runtime, engine: &Engine, shutdown: &CancellationToken) {
+    let actions = TrayActions {
+        rt: rt.handle().clone(),
+        engine: engine.clone(),
+        shutdown: shutdown.clone(),
+    };
+    let result = tray::run(&actions, |quit| {
+        let shutdown = shutdown.clone();
+        rt.spawn(async move {
+            shutdown.cancelled().await;
+            quit.quit();
+        });
+    });
+    match result {
+        Ok(()) => shutdown.cancel(),
+        Err(e) => {
+            // Sem bandeja o núcleo continua útil: a janela ainda o controla.
+            tracing::warn!("{e:#}");
+            rt.block_on(shutdown.cancelled());
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_shutdown(rt: &Runtime, _engine: &Engine, shutdown: &CancellationToken) {
+    rt.block_on(shutdown.cancelled());
+}
+
+#[cfg(windows)]
+struct TrayActions {
+    rt: tokio::runtime::Handle,
+    engine: Engine,
+    shutdown: CancellationToken,
+}
+
+#[cfg(windows)]
+impl tray::Actions for TrayActions {
+    fn open_window(&self) {
+        tray::allow_foreground();
+        rusc_core::window::open(&self.engine);
+    }
+
+    fn pause_all(&self) {
+        let engine = self.engine.clone();
+        self.rt.spawn(async move {
+            match engine.pause_all().await {
+                Ok(n) => info!("{n} download(s) pausado(s) pela bandeja"),
+                Err(e) => tracing::warn!("falha ao pausar tudo: {e:#}"),
+            }
+        });
+    }
+
+    fn resume_all(&self) {
+        match self.engine.resume_all() {
+            Ok(n) => info!("{n} download(s) retomado(s) pela bandeja"),
+            Err(e) => tracing::warn!("falha ao retomar tudo: {e:#}"),
+        }
+    }
+
+    fn quit(&self) {
+        info!("\"Sair\" escolhido na bandeja");
+        self.shutdown.cancel();
+    }
 }

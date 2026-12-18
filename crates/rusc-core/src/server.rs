@@ -2,9 +2,10 @@
 
 use rusc_ipc::transport::Listener;
 use rusc_ipc::{
-    PROTOCOL_VERSION, Request, RequestEnvelope, ResponseData, ServerMessage, read_message,
+    Event, PROTOCOL_VERSION, Request, RequestEnvelope, ResponseData, ServerMessage, read_message,
     write_message,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
@@ -12,6 +13,34 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::Engine;
+
+/// Nome com que a janela se apresenta no `Hello`.
+pub const UI_CLIENT: &str = "rusc-ui";
+
+/// Quantas janelas (`rusc-ui`) estão conectadas agora. Há um só núcleo por
+/// processo, então um contador global basta.
+static UI_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Há alguma janela aberta e conectada?
+pub fn ui_connected() -> bool {
+    UI_CLIENTS.load(Ordering::SeqCst) > 0
+}
+
+/// Conta a janela enquanto a conexão dela estiver viva.
+struct UiGuard;
+
+impl UiGuard {
+    fn new() -> Self {
+        UI_CLIENTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for UiGuard {
+    fn drop(&mut self) {
+        UI_CLIENTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Aceita conexões até `shutdown` disparar.
 pub async fn serve(engine: Engine, mut listener: Listener, shutdown: CancellationToken) {
@@ -66,9 +95,14 @@ where
         }
     });
 
+    let mut ui_guard = None;
     loop {
         let msg = tokio::select! {
-            _ = shutdown.cancelled() => break,
+            _ = shutdown.cancelled() => {
+                // Avisa a janela para ela fechar em vez de reabrir o núcleo.
+                let _ = tx.try_send(ServerMessage::Event { event: Event::ShuttingDown });
+                break;
+            }
             m = read_message::<_, RequestEnvelope>(&mut reader) => m,
         };
         let env = match msg {
@@ -79,12 +113,18 @@ where
                 break;
             }
         };
+        if ui_guard.is_none()
+            && matches!(&env.request, Request::Hello { client, .. } if client == UI_CLIENT)
+        {
+            ui_guard = Some(UiGuard::new());
+        }
         let reply = dispatch(&engine, env.id, env.request, &shutdown).await;
         if tx.send(reply).await.is_err() {
             break;
         }
     }
 
+    drop(ui_guard);
     forward_task.abort();
     drop(tx);
     let _ = writer_task.await;
@@ -119,6 +159,10 @@ async fn dispatch(
             }
             Request::GetSettings => ResponseData::Settings(engine.settings()),
             Request::SetSettings(patch) => ResponseData::Settings(engine.set_settings(patch)?),
+            Request::ShowWindow => {
+                crate::window::open(engine);
+                ResponseData::Ok
+            }
             Request::Shutdown => {
                 info!("encerramento pedido por um cliente");
                 shutdown.cancel();

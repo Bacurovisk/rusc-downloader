@@ -25,11 +25,11 @@ Leve no uso de memória, com interface simples e direta.
 | "Atualizar link" para retomar links expirados | ✅ |
 | Mark-of-the-Web nos arquivos baixados | ✅ |
 | Janela básica (Slint) | ✅ |
+| Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 
 ### Planejado (v0.2+)
 
 - Extensão para Chrome/Edge (MV3 + native messaging), depois Firefox, sem hooks nem injeção de DLL
-- Ícone na bandeja do sistema
 - Vídeos via `yt-dlp` (binário externo)
 - Agendador e monitor da área de transferência
 - Scan opcional com o Microsoft Defender
@@ -92,7 +92,7 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 ```
 
 Métodos: `hello`, `add`, `list`, `pause`, `resume`, `remove`, `refresh_url`,
-`get_settings`, `set_settings`, `shutdown`. Os tipos completos estão em
+`get_settings`, `set_settings`, `show_window`, `shutdown`. Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](crates/rusc-ipc/src/protocol.rs).
 
 ## Compilar
@@ -123,6 +123,17 @@ cargo run -p rusc-ui
 
 Se o núcleo não estiver rodando, a janela tenta iniciá-lo sozinha (`rusc-core.exe` na mesma pasta).
 O banco fica em `%LOCALAPPDATA%\Rusc Downloader\rusc.db` (mude com `RUSC_DATA_DIR`).
+
+### Bandeja do sistema
+
+O núcleo mostra um ícone na área de notificação. Clique duplo abre a janela (ou traz para a
+frente a que já está aberta); o botão direito tem **Abrir janela**, **Pausar tudo**,
+**Retomar tudo**, **Iniciar com o Windows** (desligado por padrão; grava em
+`HKCU\...\CurrentVersion\Run`) e **Sair**, que encerra o núcleo e fecha a janela.
+
+Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas mostra a janela.
+No build de release o núcleo não abre console; o log vai para
+`%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
 
 ## Licença
 

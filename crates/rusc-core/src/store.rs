@@ -207,6 +207,18 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Nomes já reservados na pasta por outros downloads ainda não concluídos
+    /// (o `.rusc-part` deles pode nem existir ainda).
+    pub fn reserved_names(&self, dir: &str, except: DownloadId) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut stmt = c.prepare(
+            "SELECT file_name FROM downloads \
+             WHERE dir = ?1 AND id <> ?2 AND file_name <> '' AND status <> 'completed'",
+        )?;
+        let rows = stmt.query_map(params![dir, except], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Ids na fila, em ordem de chegada.
     pub fn queued_ids(&self) -> Result<Vec<DownloadId>> {
         let c = self.conn();

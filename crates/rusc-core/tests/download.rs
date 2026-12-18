@@ -297,3 +297,40 @@ async fn rejects_non_http() {
         .is_err()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_all_and_resume_all() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = test_data();
+    let base = serve(data.clone(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    e.set_settings(SettingsPatch {
+        speed_limit: Some(512 * 1024),
+        max_concurrent: Some(1),
+        ..Default::default()
+    })
+    .unwrap();
+    // Um baixando e dois na fila.
+    let ids: Vec<_> = (0..3).map(|i| add(&e, format!("{base}/{i}"))).collect();
+    wait_for(&e, ids[0], "progresso", |i| i.downloaded > 0).await;
+
+    assert_eq!(e.pause_all().await.unwrap(), 3);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for &id in &ids {
+        assert_eq!(e.get(id).unwrap().status, DownloadStatus::Paused, "{id}");
+    }
+
+    e.set_settings(SettingsPatch {
+        speed_limit: Some(0),
+        max_concurrent: Some(3),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(e.resume_all().unwrap(), 3);
+    for &id in &ids {
+        wait_for(&e, id, "conclusão", |i| {
+            i.status == DownloadStatus::Completed
+        })
+        .await;
+    }
+}

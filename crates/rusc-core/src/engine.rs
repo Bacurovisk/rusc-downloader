@@ -60,6 +60,9 @@ struct Inner {
     active: Mutex<HashMap<DownloadId, Active>>,
     events: broadcast::Sender<Event>,
     shutting_down: AtomicBool,
+    /// Serializa a escolha de nomes: dois downloads com o mesmo nome
+    /// sugerido não podem pegar o mesmo "arquivo (1).ext".
+    naming: Mutex<()>,
 }
 
 struct Active {
@@ -106,6 +109,7 @@ impl Engine {
                 active: Mutex::new(HashMap::new()),
                 events,
                 shutting_down: AtomicBool::new(false),
+                naming: Mutex::new(()),
             }),
         })
     }
@@ -202,6 +206,56 @@ impl Engine {
             self.inner.emit_update(id);
         }
         self.get(id)
+    }
+
+    /// Pausa tudo o que está baixando ou na fila. Devolve quantos foram pausados.
+    pub async fn pause_all(&self) -> Result<usize> {
+        let mut ids: Vec<(bool, DownloadId)> = self
+            .inner
+            .store
+            .list()?
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    DownloadStatus::Queued | DownloadStatus::Downloading
+                )
+            })
+            .map(|r| (r.status == DownloadStatus::Downloading, r.id))
+            .collect();
+        // Fila primeiro: assim, ao parar os ativos, o agendador não puxa
+        // outro da fila para o lugar deles.
+        ids.sort_unstable();
+        for &(_, id) in &ids {
+            self.pause(id).await?;
+        }
+        Ok(ids.len())
+    }
+
+    /// Retoma todos os pausados (os que falharam continuam parados, para o
+    /// usuário ver o erro). Devolve quantos voltaram para a fila.
+    pub fn resume_all(&self) -> Result<usize> {
+        let ids: Vec<DownloadId> = self
+            .inner
+            .store
+            .list()?
+            .into_iter()
+            .filter(|r| r.status == DownloadStatus::Paused)
+            .map(|r| r.id)
+            .collect();
+        for &id in &ids {
+            self.inner
+                .store
+                .set_status(id, DownloadStatus::Queued, None)?;
+            self.inner.emit_update(id);
+        }
+        self.inner.schedule();
+        Ok(ids.len())
+    }
+
+    /// Envia um evento avulso a todos os clientes (ex.: [`Event::ShowWindow`]).
+    pub fn notify(&self, event: Event) {
+        let _ = self.inner.events.send(event);
     }
 
     pub fn resume(&self, id: DownloadId) -> Result<DownloadInfo> {
@@ -510,27 +564,32 @@ async fn download(
             return Ok(false);
         };
         let probe = probe?;
-        let file_name = if row.file_name.is_empty() {
-            let wanted = probe.file_name.clone().unwrap_or_else(|| "download".into());
-            fileio::unique_path(&dir, &wanted)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(wanted)
-        } else {
-            row.file_name.clone()
-        };
         let total = probe.total_size.filter(|&t| t > 0);
         let resumable = probe.ranges && total.is_some();
-        inner.store.save_probe(
-            id,
-            &ProbeUpdate {
-                file_name: &file_name,
-                total_size: probe.total_size,
-                resumable,
-                etag: probe.etag.as_deref(),
-                last_modified: probe.last_modified.as_deref(),
-            },
-        )?;
+        {
+            // Escolher o nome e gravá-lo no banco sem ninguém no meio.
+            let _naming = lock(&inner.naming);
+            let file_name = if row.file_name.is_empty() {
+                let wanted = probe.file_name.clone().unwrap_or_else(|| "download".into());
+                let reserved = inner.store.reserved_names(&row.dir, id)?;
+                fileio::unique_path_with(&dir, &wanted, |n| reserved.iter().any(|r| r == n))
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(wanted)
+            } else {
+                row.file_name.clone()
+            };
+            inner.store.save_probe(
+                id,
+                &ProbeUpdate {
+                    file_name: &file_name,
+                    total_size: probe.total_size,
+                    resumable,
+                    etag: probe.etag.as_deref(),
+                    last_modified: probe.last_modified.as_deref(),
+                },
+            )?;
+        }
         segs = match total {
             Some(t) if resumable => segment::plan(t, row.connections),
             _ => Vec::new(),

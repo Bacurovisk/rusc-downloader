@@ -11,6 +11,9 @@ export struct DownloadItem {
     can-pause: bool,
     can-resume: bool,
     failed: bool,
+    completed: bool,
+    // Caminho completo do arquivo final (para "Abrir" e "Abrir pasta").
+    path: string,
 }
 
 export component MainWindow inherits Window {
@@ -31,6 +34,8 @@ export component MainWindow inherits Window {
     callback remove(int);
     callback refresh-url(int, string);
     callback apply-speed-limit(int);
+    callback open-file(string);
+    callback open-folder(string);
 
     VerticalBox {
         HorizontalBox {
@@ -82,7 +87,21 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Button {
+                    if item.completed: Button {
+                        text: "Abrir";
+                        clicked => {
+                            root.open-file(item.path);
+                        }
+                    }
+
+                    if item.completed: Button {
+                        text: "Abrir pasta";
+                        clicked => {
+                            root.open-folder(item.path);
+                        }
+                    }
+
+                    if !item.completed: Button {
                         text: item.can-pause ? "Pausar" : "Retomar";
                         enabled: item.can-pause || item.can-resume;
                         clicked => {

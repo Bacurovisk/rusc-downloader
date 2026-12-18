@@ -44,7 +44,18 @@ pub fn part_path(final_path: &Path) -> PathBuf {
 /// Escolhe um nome livre na pasta: `arquivo.zip`, `arquivo (1).zip`, ...
 /// Considera ocupado também o `.rusc-part` correspondente.
 pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
-    let taken = |p: &Path| p.exists() || part_path(p).exists();
+    unique_path_with(dir, file_name, |_| false)
+}
+
+/// Como [`unique_path`], mas também evita nomes para os quais `reserved`
+/// devolve `true` (recebe só o nome do arquivo).
+pub fn unique_path_with(dir: &Path, file_name: &str, reserved: impl Fn(&str) -> bool) -> PathBuf {
+    let taken = |p: &Path| {
+        p.exists()
+            || part_path(p).exists()
+            || p.file_name()
+                .is_some_and(|n| reserved(&n.to_string_lossy()))
+    };
     let first = dir.join(file_name);
     if !taken(&first) {
         return first;
