@@ -180,6 +180,8 @@ impl Engine {
         let id = self.inner.store.insert(&NewDownload {
             url: url.to_string(),
             referrer: req.referrer.filter(|r| !r.is_empty()),
+            cookies: req.cookies.filter(|c| !c.trim().is_empty()),
+            user_agent: req.user_agent.filter(|u| !u.trim().is_empty()),
             dir,
             file_name,
             connections,
@@ -308,7 +310,7 @@ impl Engine {
         self.inner.stop_active(id).await;
 
         let check = async {
-            let probe = http::probe(&self.inner.client, url.as_str(), row.referrer.as_deref())
+            let probe = http::probe(&self.inner.client, url.as_str(), &row.origin())
                 .await
                 .context("o novo link não respondeu")?;
             if let Some(old) = row.total_size {
@@ -555,11 +557,8 @@ async fn download(
 
     if segs.is_empty() {
         // Primeira execução (ou reinício de um download sem suporte a Range).
-        let Some(probe) = or_cancel(
-            cancel,
-            http::probe(&inner.client, &row.url, row.referrer.as_deref()),
-        )
-        .await
+        let Some(probe) =
+            or_cancel(cancel, http::probe(&inner.client, &row.url, &row.origin())).await
         else {
             return Ok(false);
         };
@@ -635,7 +634,7 @@ async fn download(
     let ctx = Arc::new(SegCtx {
         client: inner.client.clone(),
         url: row.url.clone(),
-        referrer: row.referrer.clone(),
+        origin: row.origin(),
         validator: row.etag.clone().or_else(|| row.last_modified.clone()),
         file: Arc::new(file),
         counters: initial.into_iter().map(AtomicU64::new).collect(),
@@ -777,6 +776,8 @@ async fn finalize(inner: &Inner, row: &DownloadRow) -> Result<()> {
     tokio::fs::rename(&part, &target)
         .await
         .with_context(|| format!("não foi possível renomear para {}", target.display()))?;
+    // Cookies só servem enquanto o download não termina.
+    inner.store.clear_cookies(row.id)?;
     if let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) {
         if name != row.file_name {
             inner.store.set_file_name(row.id, &name)?;
@@ -798,7 +799,7 @@ async fn finalize(inner: &Inner, row: &DownloadRow) -> Result<()> {
 struct SegCtx {
     client: Client,
     url: String,
-    referrer: Option<String>,
+    origin: http::Origin,
     /// ETag (ou Last-Modified) para `If-Range`: se o arquivo mudou no
     /// servidor ele responde 200 em vez de 206 e não misturamos versões.
     validator: Option<String>,
@@ -876,9 +877,7 @@ async fn fetch(
             req = req.header(header::IF_RANGE, v);
         }
     }
-    if let Some(r) = &ctx.referrer {
-        req = req.header(header::REFERER, r);
-    }
+    req = ctx.origin.apply(req);
     let resp = match or_cancel(&ctx.cancel, req.send()).await {
         None => return Ok(false),
         Some(r) => r.map_err(|e| FetchError::Retry(e.into()))?,

@@ -1,0 +1,32 @@
+[package]
+name = "rusc-host"
+description = "Host de native messaging do Rusc Downloader: liga a extensão do navegador ao núcleo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "rusc-host"
+path = "src/main.rs"
+
+# Binário pequeno de propósito: o navegador inicia um processo a cada
+# mensagem, então nada de HTTP, TLS ou SQLite aqui.
+[dependencies]
+rusc-ipc.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+tokio = { workspace = true, features = ["rt", "io-std", "io-util", "time", "macros"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[dev-dependencies]
+base64 = "0.22"
+sha2 = "0.10"
+
+[lints]
+workspace = true

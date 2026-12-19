@@ -41,6 +41,18 @@ async fn serve(data: Arc<Vec<u8>>, ranges: bool) -> String {
                         .await;
                     return;
                 }
+                // Só responde a quem manda a mesma sessão do "navegador".
+                let lower = req.to_ascii_lowercase();
+                if path.starts_with("/private")
+                    && !(lower.contains("\r\ncookie: sessao=abc\r\n")
+                        && lower.contains("\r\nuser-agent: navegadorteste/1.0\r\n")
+                        && lower.contains("\r\nreferer: https://pagina.exemplo/\r\n"))
+                {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
                 let range = req.lines().find_map(|l| {
                     l.to_ascii_lowercase()
                         .strip_prefix("range: bytes=")
@@ -333,4 +345,37 @@ async fn pause_all_and_resume_all() {
         })
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_browser_cookies_and_user_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = test_data();
+    let base = serve(data.clone(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+
+    let anon = add(&e, format!("{base}/private/x"));
+    let failed = wait_for(&e, anon, "falha", |i| i.status == DownloadStatus::Failed).await;
+    assert!(failed.error.unwrap().contains("403"));
+
+    let id = e
+        .add(AddDownload {
+            url: format!("{base}/private/y"),
+            referrer: Some("https://pagina.exemplo/".into()),
+            cookies: Some("sessao=abc".into()),
+            user_agent: Some("NavegadorTeste/1.0".into()),
+            file_name: Some("capturado.bin".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let done = wait_for(&e, id, "conclusão", |i| {
+        i.status == DownloadStatus::Completed
+    })
+    .await;
+    assert_eq!(done.file_name, "capturado.bin");
+    assert_eq!(
+        std::fs::read(tmp.path().join("capturado.bin")).unwrap(),
+        *data
+    );
 }

@@ -34,6 +34,9 @@ jobs:
       - name: Testes
         run: cargo test --workspace --locked
 
+      - name: Testes da extensão (regras de captura)
+        run: node --test extension/test/rules.test.mjs
+
       - name: Build release
         run: cargo build --workspace --release --locked
 
@@ -43,4 +46,6 @@ jobs:
           path: |
             target/release/rusc-core.exe
             target/release/rusc-ui.exe
+            target/release/rusc-host.exe
+            extension/
           if-no-files-found: error

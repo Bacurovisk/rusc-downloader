@@ -1,4 +1,4 @@
-//! Atende clientes (interface e, futuramente, a extensão) pelo protocolo `rusc-ipc`.
+//! Atende clientes (interface e, via `rusc-host`, a extensão) pelo protocolo `rusc-ipc`.
 
 use rusc_ipc::transport::Listener;
 use rusc_ipc::{

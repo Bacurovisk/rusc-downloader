@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use percent_encoding::percent_decode_str;
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("RuscDownloader/", env!("CARGO_PKG_VERSION"));
@@ -23,6 +23,33 @@ pub fn build_client() -> Result<Client> {
         .context("falha ao criar o cliente HTTP")
 }
 
+/// De onde o download veio: cabeçalhos copiados do navegador para que o
+/// servidor trate o Rusc como a mesma sessão (links que exigem login,
+/// proteção contra "hotlink" etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub referrer: Option<String>,
+    pub cookies: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+impl Origin {
+    /// Acrescenta os cabeçalhos ao pedido. Em redirecionamentos para outro
+    /// domínio o reqwest remove `Cookie` sozinho.
+    pub fn apply(&self, mut req: RequestBuilder) -> RequestBuilder {
+        if let Some(r) = &self.referrer {
+            req = req.header(header::REFERER, r);
+        }
+        if let Some(c) = &self.cookies {
+            req = req.header(header::COOKIE, c);
+        }
+        if let Some(ua) = &self.user_agent {
+            req = req.header(header::USER_AGENT, ua);
+        }
+        req
+    }
+}
+
 /// O que o servidor informou sobre o arquivo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Probe {
@@ -36,11 +63,8 @@ pub struct Probe {
 
 /// Sonda a URL com `GET` + `Range: bytes=0-0` (mais confiável que `HEAD`,
 /// que muitos servidores tratam de forma diferente). O corpo não é lido.
-pub async fn probe(client: &Client, url: &str, referrer: Option<&str>) -> Result<Probe> {
-    let mut req = client.get(url).header(header::RANGE, "bytes=0-0");
-    if let Some(r) = referrer {
-        req = req.header(header::REFERER, r);
-    }
+pub async fn probe(client: &Client, url: &str, origin: &Origin) -> Result<Probe> {
+    let req = origin.apply(client.get(url).header(header::RANGE, "bytes=0-0"));
     let resp = req.send().await.context("falha ao conectar")?;
     let status = resp.status();
     if !(status.is_success()) {

@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::segment::Segment;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE downloads (
@@ -46,12 +46,20 @@ CREATE TABLE settings (
 );
 "#;
 
+/// v2: cabeçalhos copiados do navegador (extensão).
+const SCHEMA_V2: &str = r#"
+ALTER TABLE downloads ADD COLUMN cookies TEXT;
+ALTER TABLE downloads ADD COLUMN user_agent TEXT;
+"#;
+
 /// Linha completa de um download (inclui campos internos).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DownloadRow {
     pub id: DownloadId,
     pub url: String,
     pub referrer: Option<String>,
+    pub cookies: Option<String>,
+    pub user_agent: Option<String>,
     pub dir: String,
     pub file_name: String,
     pub total_size: Option<u64>,
@@ -66,6 +74,15 @@ pub struct DownloadRow {
 }
 
 impl DownloadRow {
+    /// Cabeçalhos de origem para os pedidos HTTP deste download.
+    pub fn origin(&self) -> crate::http::Origin {
+        crate::http::Origin {
+            referrer: self.referrer.clone(),
+            cookies: self.cookies.clone(),
+            user_agent: self.user_agent.clone(),
+        }
+    }
+
     pub fn to_info(&self, live_downloaded: Option<u64>, speed: u64) -> DownloadInfo {
         DownloadInfo {
             id: self.id,
@@ -89,6 +106,8 @@ impl DownloadRow {
 pub struct NewDownload {
     pub url: String,
     pub referrer: Option<String>,
+    pub cookies: Option<String>,
+    pub user_agent: Option<String>,
     pub dir: String,
     pub file_name: String,
     pub connections: u32,
@@ -138,7 +157,10 @@ impl Store {
         if version < 1 {
             conn.execute_batch(SCHEMA_V1)?;
         }
-        // Migrações futuras: `if version < 2 { ... }`
+        if version < 2 {
+            conn.execute_batch(SCHEMA_V2)?;
+        }
+        // Migrações futuras: `if version < 3 { ... }`
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -152,11 +174,14 @@ impl Store {
     pub fn insert(&self, d: &NewDownload) -> Result<DownloadId> {
         let c = self.conn();
         c.execute(
-            "INSERT INTO downloads (url, referrer, dir, file_name, status, connections, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO downloads (url, referrer, cookies, user_agent, dir, file_name, status,
+                                    connections, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 d.url,
                 d.referrer,
+                d.cookies,
+                d.user_agent,
                 d.dir,
                 d.file_name,
                 d.status.as_str(),
@@ -169,7 +194,7 @@ impl Store {
 
     const COLUMNS: &'static str =
         "id, url, referrer, dir, file_name, total_size, downloaded, status,
-        connections, resumable, etag, last_modified, error, created_at";
+        connections, resumable, etag, last_modified, error, created_at, cookies, user_agent";
 
     fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRow> {
         let status: String = r.get(7)?;
@@ -188,6 +213,8 @@ impl Store {
             last_modified: r.get(11)?,
             error: r.get(12)?,
             created_at: r.get(13)?,
+            cookies: r.get(14)?,
+            user_agent: r.get(15)?,
         })
     }
 
@@ -264,6 +291,13 @@ impl Store {
                 p.last_modified
             ],
         )?;
+        Ok(())
+    }
+
+    /// Esquece os cookies de um download (chamado quando ele termina).
+    pub fn clear_cookies(&self, id: DownloadId) -> Result<()> {
+        self.conn()
+            .execute("UPDATE downloads SET cookies = NULL WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -424,6 +458,8 @@ mod tests {
             .insert(&NewDownload {
                 url: "https://ex.com/a.zip".into(),
                 referrer: None,
+                cookies: Some("sessao=1".into()),
+                user_agent: None,
                 dir: "C:\\Downloads".into(),
                 file_name: String::new(),
                 connections: 4,
@@ -441,6 +477,31 @@ mod tests {
         assert_eq!(row.connections, 4);
         assert_eq!(s.list().unwrap().len(), 1);
         assert_eq!(s.queued_ids().unwrap(), vec![id]);
+        assert_eq!(row.origin().cookies.as_deref(), Some("sessao=1"));
+        s.clear_cookies(id).unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().cookies, None);
+    }
+
+    #[test]
+    fn migrates_v1_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.pragma_update(None, "user_version", 1).unwrap();
+            c.execute(
+                "INSERT INTO downloads (url, dir, status, connections, created_at)
+                 VALUES ('https://ex.com/a', 'C:\\D', 'paused', 4, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let rows = s.list().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cookies, None);
+        assert_eq!(rows[0].user_agent, None);
     }
 
     #[test]

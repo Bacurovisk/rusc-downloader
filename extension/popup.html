@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="style.css">
+  <title>Rusc Downloader</title>
+</head>
+<body class="popup">
+  <header><img src="icons/icon32.png" alt="" width="20" height="20"> Rusc Downloader</header>
+  <label class="row"><input type="checkbox" id="enabled"> Capturar downloads do navegador</label>
+  <p id="status" class="muted">Verificando o Rusc…</p>
+  <div class="buttons">
+    <button id="open">Abrir o Rusc</button>
+    <button id="skip" title="O próximo download no próximo minuto fica com o navegador">Pular o próximo</button>
+  </div>
+  <p class="muted small" id="hint"></p>
+  <a href="#" id="options">Regras de captura…</a>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

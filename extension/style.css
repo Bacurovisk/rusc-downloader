@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; --accent: #1f6feb; font: 14px system-ui, "Segoe UI", sans-serif; }
+body.popup { width: 300px; margin: 0; padding: 12px; }
+body.options { max-width: 640px; margin: 24px auto; padding: 0 16px; }
+header { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; margin-bottom: 10px; }
+h1 { display: flex; align-items: center; gap: 10px; font-size: 20px; }
+label { display: flex; flex-direction: column; gap: 4px; margin: 14px 0; }
+label.row { flex-direction: row; align-items: center; gap: 8px; }
+input[type=text], input[type=number], textarea, select { padding: 6px; font: inherit; }
+.buttons { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+button { padding: 6px 12px; font: inherit; cursor: pointer; }
+button[type=submit], #open { background: var(--accent); color: #fff; border: 0; border-radius: 4px; }
+.muted { opacity: .75; }
+.small { font-size: 12px; }
+.ok { color: #2e7d32; }
+.error { color: #c62828; }
+a { color: var(--accent); }

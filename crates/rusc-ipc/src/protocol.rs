@@ -87,6 +87,13 @@ pub struct AddDownload {
     /// Página de origem (enviado como `Referer`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referrer: Option<String>,
+    /// Cabeçalho `Cookie` do navegador (para links que exigem login).
+    /// Fica só no banco local e é apagado quando o download termina.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<String>,
+    /// `User-Agent` do navegador (alguns servidores só respondem a ele).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
     /// Adiciona pausado, sem entrar na fila.
     #[serde(default)]
     pub start_paused: bool,
@@ -269,6 +276,20 @@ mod tests {
             }
             other => panic!("inesperado: {other:?}"),
         }
+    }
+
+    #[test]
+    fn add_from_browser() {
+        let env: RequestEnvelope = serde_json::from_str(
+            r#"{"id":5,"method":"add","params":{"url":"https://ex.com/a.zip","referrer":"https://ex.com/","cookies":"s=1","user_agent":"Mozilla/5.0","file_name":"a.zip"}}"#,
+        )
+        .unwrap();
+        let Request::Add(a) = env.request else {
+            panic!("esperava add");
+        };
+        assert_eq!(a.cookies.as_deref(), Some("s=1"));
+        assert_eq!(a.user_agent.as_deref(), Some("Mozilla/5.0"));
+        assert_eq!(a.file_name.as_deref(), Some("a.zip"));
     }
 
     #[test]

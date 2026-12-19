@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="style.css">
+  <title>Rusc Downloader — regras de captura</title>
+</head>
+<body class="options">
+  <h1><img src="icons/icon48.png" alt="" width="32" height="32"> Regras de captura</h1>
+  <form id="form">
+    <label class="row"><input type="checkbox" name="enabled"> Capturar downloads do navegador</label>
+
+    <label>Tamanho mínimo (KB)
+      <input type="number" name="minSizeKB" min="0" step="1">
+      <span class="muted small">Arquivos menores ficam com o navegador. 0 = qualquer tamanho.</span>
+    </label>
+
+    <label>Capturar só estas extensões
+      <input type="text" name="extensions" placeholder="vazio = todas (ex.: zip rar 7z exe msi iso mp4 mkv)">
+      <span class="muted small">Downloads sem tamanho conhecido só são capturados se a extensão estiver aqui.</span>
+    </label>
+
+    <label>Nunca capturar estas extensões
+      <input type="text" name="ignoreExtensions" placeholder="ex.: pdf jpg png">
+    </label>
+
+    <label>Nunca capturar destes sites
+      <textarea name="ignoreHosts" rows="3" placeholder="um por linha, ex.: drive.google.com (vale para subdomínios)"></textarea>
+    </label>
+
+    <label>Tecla para deixar o download com o navegador
+      <select name="skipKey">
+        <option value="alt">Alt</option>
+        <option value="shift">Shift</option>
+        <option value="ctrl">Ctrl</option>
+        <option value="none">Nenhuma</option>
+      </select>
+      <span class="muted small">Segure a tecla ao clicar no link (ou aperte-a logo antes do download começar).</span>
+    </label>
+
+    <label class="row"><input type="checkbox" name="showWindow"> Mostrar a janela do Rusc ao capturar</label>
+
+    <div class="buttons">
+      <button type="submit">Salvar</button>
+      <button type="button" id="reset">Restaurar padrões</button>
+      <span id="saved" class="ok"></span>
+    </div>
+  </form>
+  <p class="muted small">Janelas anônimas, links <code>blob:</code>/<code>data:</code> e downloads
+    iniciados por formulários (POST) sempre ficam com o navegador.</p>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

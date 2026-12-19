@@ -26,10 +26,11 @@ Leve no uso de memória, com interface simples e direta.
 | Mark-of-the-Web nos arquivos baixados | ✅ |
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
+| Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
 
 ### Planejado (v0.2+)
 
-- Extensão para Chrome/Edge (MV3 + native messaging), depois Firefox, sem hooks nem injeção de DLL
+- Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
 - Vídeos via `yt-dlp` (binário externo)
 - Agendador e monitor da área de transferência
 - Scan opcional com o Microsoft Defender
@@ -45,18 +46,22 @@ Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para
 │  rusc-ui   │ ─────────────────────▶ │          rusc-core           │
 │  (Slint)   │ ◀───────────────────── │  fila · motor HTTP · SQLite  │
 └────────────┘     eventos/respostas  └──────────────────────────────┘
-┌────────────┐   native messaging            ▲
-│  extensão  │ ──(mesmo protocolo, v0.2)─────┘
-└────────────┘
+                                                      ▲ named pipe
+┌────────────┐  native messaging  ┌───────────┐       │ (mesmo protocolo)
+│  extensão  │ ─────────────────▶ │ rusc-host │ ──────┘
+│ Chrome/Edge│ ◀───────────────── │  (ponte)  │
+└────────────┘   stdin/stdout     └───────────┘
 ```
 
-O repositório é um workspace Cargo com três crates:
+O repositório é um workspace Cargo com quatro crates, mais a extensão em `extension/`:
 
 | Crate | Papel |
 |---|---|
 | `crates/rusc-ipc` | Protocolo: tipos das mensagens, enquadramento e transporte (named pipe). |
 | `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, fila, limite de velocidade e estado em SQLite. |
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
+| `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
+| `extension/` | Extensão Manifest V3 para Chrome, Edge e Brave (JavaScript puro, sem build). |
 
 ### Como um download funciona
 
@@ -82,6 +87,8 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 ```jsonc
 // cliente → núcleo
 {"id": 1, "method": "add", "params": {"url": "https://exemplo.com/arquivo.zip"}}
+{"id": 4, "method": "add", "params": {"url": "...", "referrer": "...", "cookies": "a=1; b=2",
+                                      "user_agent": "Mozilla/5.0 ...", "file_name": "x.zip"}}
 {"id": 2, "method": "pause", "params": {"id": 7}}
 {"id": 3, "method": "list"}
 
@@ -94,6 +101,7 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 Métodos: `hello`, `add`, `list`, `pause`, `resume`, `remove`, `refresh_url`,
 `get_settings`, `set_settings`, `show_window`, `shutdown`. Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](crates/rusc-ipc/src/protocol.rs).
+Pelo `rusc-host` (ou seja, vindo do navegador) só passam `hello`, `add` e `show_window`.
 
 ## Compilar
 
@@ -140,8 +148,87 @@ No build de release o núcleo não abre console; o log vai para
 Cada download mostra progresso, velocidade e tempo restante, com **Pausar/Retomar**,
 **Atualizar link** (para links expirados) e **Remover**. Nos concluídos aparecem
 **Abrir** (abre o arquivo no programa padrão) e **Abrir pasta** (abre o Explorer com o
-arquivo selecionado). Erros aparecem no rodapé e somem quando a próxima ação dá certo
-ou após alguns segundos. Fechar a janela não interrompe os downloads.
+arquivo selecionado). A lista fica alinhada: nome e barra de progresso ocupam a mesma
+largura em todas as linhas (nome comprido é cortado com reticências; passe o mouse para ver
+o nome inteiro) e os botões têm largura fixa, sempre encostados à direita. Erros aparecem
+no rodapé e somem quando a próxima ação dá certo ou após alguns segundos. Fechar a janela não interrompe os downloads.
+
+## Extensão do navegador (Chrome, Edge e Brave)
+
+Testada no Chrome, no Edge e no Brave (Windows). O Brave usa o mesmo registro feito
+pelo `rusc-host.exe --install`; não precisa de passo extra.
+
+A extensão captura os downloads do navegador e os entrega ao Rusc, **sem hooks nem injeção
+de DLL**: usa só as APIs oficiais (`chrome.downloads` e native messaging).
+
+Como funciona:
+
+1. Quando um download começa, o navegador pergunta o nome do arquivo
+   (`downloads.onDeterminingFilename`). Nessa hora já se sabe a URL final, o nome, o tamanho
+   e o tipo, e nada foi gravado ainda.
+2. Se as regras mandam capturar, a extensão envia URL, nome, página de origem (`Referer`),
+   cookies do site e o `User-Agent` do navegador ao `rusc-host.exe`, que repassa ao núcleo
+   pelo named pipe (iniciando o `rusc-core.exe` se ele estiver fechado).
+3. Se o Rusc aceitou, o download do navegador é cancelado e some da lista; o ícone da extensão
+   mostra ✓. Se o Rusc não respondeu em 12 s (ou recusou), **o navegador continua o download
+   normalmente** e o ícone mostra `!`.
+
+Recursos:
+
+- **Menu de contexto** "Baixar com Rusc" em links e "Baixar mídia com Rusc" em vídeo, áudio
+  e imagem (se o Rusc falhar, baixa pelo navegador).
+- **Regras** (botão da extensão → *Regras de captura…*): ligar/desligar a captura, tamanho
+  mínimo (padrão 1 MB), capturar só certas extensões, nunca capturar certas extensões ou sites.
+- **Tecla para pular** (padrão **Alt**, configurável: Shift, Ctrl ou nenhuma): segure-a ao
+  clicar no link e o download fica com o navegador. No popup há também *Pular o próximo*.
+- Sempre ficam com o navegador: janelas anônimas, links `blob:`/`data:`, downloads sem
+  tamanho conhecido (a menos que a extensão do arquivo esteja na lista de captura) e os
+  iniciados pela própria extensão.
+- Limitação: downloads que dependem de um formulário (POST) não podem ser repetidos pelo
+  Rusc; para eles, segure a tecla de pular ou ponha o site na lista de ignorados.
+- Os cookies ficam só no banco local (`rusc.db`) e são apagados quando o download termina.
+
+### Instalar e testar (sem empacotar)
+
+1. Compile tudo (os três executáveis precisam ficar na mesma pasta):
+
+   ```powershell
+   cargo build --workspace --release
+   ```
+
+2. Registre o host para Chrome, Edge e Chromium (só `HKCU`, não precisa de administrador):
+
+   ```powershell
+   .\target\release\rusc-host.exe --install
+   ```
+
+   Isso grava `%LOCALAPPDATA%\Rusc Downloader\rusc.downloader.json` (com o caminho do
+   `rusc-host.exe`) e as chaves `HKCU\Software\Google\Chrome\NativeMessagingHosts\rusc.downloader`,
+   `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\rusc.downloader` e a do Chromium.
+   Rode de novo se mover a pasta. Para desfazer: `rusc-host.exe --uninstall`.
+
+3. Carregue a extensão:
+   - **Chrome**: abra `chrome://extensions`, ligue o **Modo do desenvolvedor** (canto superior
+     direito), clique em **Carregar sem compactação** e escolha a pasta `extension` do repositório.
+   - **Brave**: abra `brave://extensions` e siga os mesmos passos do Chrome.
+   - **Edge**: abra `edge://extensions`, ligue o **Modo de desenvolvedor** (à esquerda), clique em
+     **Carregar descompactada** e escolha a mesma pasta.
+
+   O ID da extensão deve ser `fpdmlbnfgnmbndknmipdohabmeohhjgo` (fixo graças ao campo `key`
+   do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: de uma loja):
+   `rusc-host.exe --install --extension-id <ID>`.
+
+4. Teste:
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.1.0** (se o núcleo estava
+     fechado, ele é iniciado e aparece na bandeja).
+   - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
+   - Clique com o botão direito num link → **Baixar com Rusc**.
+   - Segure **Alt** e clique num link de download: ele fica com o navegador.
+   - Fallback: rode `rusc-host.exe --uninstall`, recarregue a extensão e baixe algo: o
+     download continua no navegador e o ícone mostra `!`. Depois rode `--install` de novo.
+
+Depuração: em `chrome://extensions` (ou `edge://extensions`), clique em **service worker** na
+extensão para ver o console. Testes das regras: `node --test extension/test/rules.test.mjs`.
 
 ## Licença
 
