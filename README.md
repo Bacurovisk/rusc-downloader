@@ -28,12 +28,13 @@ Leve no uso de memória, com interface simples e direta.
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 | Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
-| Área de transferência: link de arquivo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
+| Área de transferência: link de arquivo ou de vídeo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
+| Vídeos com o `yt-dlp` (programa externo): qualidade padrão ou escolhida ao adicionar, só áudio em MP3 | ✅ |
 
 ### Planejado (v0.2+)
 
 - Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
-- Vídeos via `yt-dlp` (binário externo)
+- Vídeos: listas de reprodução inteiras e sites que exigem login
 - Ação ao terminar uma fila (desligar ou suspender o PC)
 - Scan opcional com o Microsoft Defender
 - Plugins isolados (Lua/WASM)
@@ -95,7 +96,7 @@ só conexão TCP, anulando o ganho do multi-conexão.
 - O núcleo dorme até o próximo início ou fim de horário e acorda exatamente nele (sem
   ficar verificando de tempos em tempos); editar uma fila recalcula na hora. Por segurança
   (mudança do relógio, PC voltando da suspensão) ele confere de novo no máximo a cada 5 minutos. Filas, ordem e horários ficam no SQLite
-  (schema v3; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
+  (schema v4; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
   já estava configurado).
 - **Limite total** (opcional): máximo de downloads ao mesmo tempo somando todas as filas
   (`max_total` nas configurações; `0` = sem limite, o padrão). Vale junto com o limite de cada
@@ -129,9 +130,14 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
-`remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `show_window`, `shutdown`.
+`remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `get_tools`, `install_tools`,
+`update_tools`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
-`clipboard_offer` (`url`, `file_name`) pede à janela para oferecer um link copiado; a opção é
+`tools_changed` traz a situação dos componentes de vídeo (o que falta, versões novas,
+instalação em andamento, erro).
+`add` aceita `video` (`best`, `1080p`, `720p`, `480p` ou `audio`); sem ele, o núcleo decide pelo
+link. A qualidade padrão é `video_quality` em `get_settings`/`set_settings`.
+`clipboard_offer` (`url`, `file_name`, `video`) pede à janela para oferecer um link copiado; a opção é
 `clipboard_monitor` em `get_settings`/`set_settings`.
 Horários em minutos desde a meia-noite; `days` usa um bit por dia (bit 0 = segunda ... bit 6 = domingo). Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](crates/rusc-ipc/src/protocol.rs).
@@ -177,9 +183,49 @@ Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas mostra 
 No build de release o núcleo não abre console; o log vai para
 `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
 
+### Vídeos (yt-dlp)
+
+Cole o link da página do vídeo e clique em **Adicionar**. O vídeo entra na fila como qualquer
+download: respeita filas, horários e limites de simultâneos, mostra o progresso na lista e pode
+ser pausado e retomado.
+
+- **Automático** (seletor ao lado do campo do link): páginas de vídeo do YouTube, Vimeo,
+  Dailymotion, Twitch, TikTok, Instagram (reels) e Facebook viram vídeo na qualidade padrão;
+  qualquer outro link é baixado como arquivo. Para os
+  [outros sites do yt-dlp](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md),
+  escolha uma das opções **Vídeo** ou **Só áudio (MP3)** antes de adicionar.
+- **Qualidade padrão dos vídeos** (rodapé): melhor, até 1080p (de fábrica), 720p, 480p ou só áudio.
+  Nos limites de resolução o Rusc prefere H.264 + AAC em MP4, que tocam em qualquer programa do
+  Windows; em "melhor" vale a escolha do yt-dlp.
+- **Componentes**: são necessários o [yt-dlp](https://github.com/yt-dlp/yt-dlp), o
+  [ffmpeg](https://github.com/yt-dlp/FFmpeg-Builds) (junta imagem e som, converte para MP3) e o
+  [Deno](https://github.com/denoland/deno) (o yt-dlp precisa dele para o YouTube). O Rusc usa os
+  que estiverem na `PATH`. Se faltar algum, o vídeo espera na fila e a janela oferece
+  **Baixar componentes**: cerca de 155 MB de download (326 MB em disco) se faltarem os três, das
+  páginas oficiais no GitHub, com o SHA-256 publicado conferido antes de instalar. Eles ficam em
+  `%LOCALAPPDATA%\Rusc Downloader\tools`, sem mexer no resto do sistema.
+- **Atualizações**: o Rusc procura versões novas do yt-dlp e do Deno 10 segundos depois de abrir e,
+  com ele aberto, a cada 24 horas (sem internet, tenta de novo em 1 hora). É só uma consulta ao
+  GitHub, sem baixar o pacote, e só acontece se o yt-dlp estiver instalado. Havendo versão nova, a
+  janela mostra uma faixa com **Atualizar**; nada é baixado sem o clique. **Procurar atualizações**
+  (rodapé) verifica na hora: baixa e instala se houver versão nova, ou avisa **versão mais recente**.
+  É a primeira coisa a tentar quando um site para de funcionar. Os vídeos em andamento precisam
+  estar pausados para instalar.
+  - A versão baixada vai para a pasta do Rusc e passa a valer no lugar da que estiver na `PATH`.
+    Um Deno instalado por você na `PATH` não é verificado.
+  - O ffmpeg não é verificado: o pacote é refeito quase todo dia, sem número de versão, e um
+    antigo continua funcionando.
+- **RAM**: o yt-dlp e o ffmpeg são processos separados que só existem enquanto baixam. Num
+  *Job Object*, eles terminam junto com a pausa, a remoção ou o próprio núcleo.
+- Os arquivos parciais ficam em `.rusc-video-<id>`, dentro da pasta de destino, e a pasta some no fim.
+- **Limitações**: um link baixa um vídeo só (listas ainda não); sem transmissões ao vivo; sem vídeos
+  que exigem login. O limite de velocidade vale por vídeo, à parte dos outros downloads, e uma
+  mudança nele só chega ao vídeo quando ele é retomado.
+
 ### Área de transferência
 
-Ao copiar um link `http://` ou `https://` de arquivo, a janela aparece (ou, se já estiver aberta,
+Ao copiar um link `http://` ou `https://` de arquivo (ou da página de um vídeo, nos sites do modo
+Automático, com um seletor de qualidade), a janela aparece (ou, se já estiver aberta,
 só mostra a oferta) com uma faixa **Link copiado: nome.ext** e os botões **Adicionar** e
 **Ignorar**. Nada é baixado sem você clicar em Adicionar; o link vai para a fila selecionada.
 A janela não rouba o foco do programa em que você está: o Windows só pisca o botão dela na
@@ -187,7 +233,7 @@ barra de tarefas.
 
 - Liga/desliga em **Capturar links copiados**, ao lado do botão Adicionar (ligado por padrão;
   fica salvo no banco).
-- Só é oferecido quando o texto copiado é **um único link** cujo nome termina numa extensão de
+- Só é oferecido quando o texto copiado é **um único link**, de vídeo ou cujo nome termina numa extensão de
   download: compactados (`zip`, `rar`, `7z`, `tar`, `gz`...), programas (`exe`, `msi`, `msix`,
   `apk`, `dmg`, `deb`...), imagens de disco (`iso`, `img`, `vhd`...), vídeo (`mp4`, `mkv`,
   `webm`...), áudio (`mp3`, `flac`, `m4a`...) e documentos (`pdf`, `epub`, `docx`, `xlsx`...).

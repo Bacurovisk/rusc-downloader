@@ -54,6 +54,26 @@ export component MainWindow inherits Window {
     // Link copiado à espera de "Adicionar" ou "Ignorar" (vazio = nenhum).
     in property <string> offer-url;
     in property <string> offer-name;
+    // O link copiado é a página de um vídeo: dá para escolher a qualidade.
+    in property <bool> offer-video;
+    in-out property <int> offer-quality: 0;
+
+    // Vídeo (yt-dlp). `add-mode`: 0 = automático, 1 a 5 = qualidade.
+    in-out property <int> add-mode: 0;
+    // Qualidade padrão (0 = melhor ... 4 = só áudio).
+    in-out property <int> video-quality: 1;
+    // Faixa dos componentes que faltam (ou da instalação em andamento).
+    in property <bool> tools-visible;
+    in property <bool> tools-installing;
+    // A faixa oferece uma versão nova (e não componentes que faltam).
+    in property <bool> tools-update;
+    // Procurando versão nova.
+    in property <bool> tools-checking;
+    in property <string> tools-title;
+    in property <string> tools-detail;
+    in property <float> tools-progress;
+    // "yt-dlp 2026.12.12 · versão mais recente" (vazio = não instalado).
+    in property <string> ytdlp-text;
 
     // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
     in property <[QueueItem]> queues;
@@ -64,9 +84,13 @@ export component MainWindow inherits Window {
     in-out property <bool> editing-queue;
     in-out property <QueueForm> form;
 
-    callback add-url(string);
+    callback add-url(string, int);
+    callback set-video-quality(int);
+    callback install-tools();
+    callback dismiss-tools();
+    callback update-tools();
     callback set-clipboard-monitor(bool);
-    callback accept-offer();
+    callback accept-offer(int);
     callback dismiss-offer();
     callback pause(int);
     callback resume(int);
@@ -93,18 +117,25 @@ export component MainWindow inherits Window {
         HorizontalBox {
             padding: 0px;
             LineEdit {
-                placeholder-text: "Cole o link do download (http/https) e tecle Enter";
+                placeholder-text: "Cole o link do arquivo ou do vídeo e tecle Enter";
                 text <=> root.new-url;
                 accepted(text) => {
-                    root.add-url(text);
+                    root.add-url(text, root.add-mode);
                 }
+            }
+
+            // Automático: vídeo nos sites conhecidos, arquivo no resto.
+            ComboBox {
+                width: 170px;
+                model: ["Automático", "Vídeo: melhor", "Vídeo: até 1080p", "Vídeo: até 720p", "Vídeo: até 480p", "Só áudio (MP3)"];
+                current-index <=> root.add-mode;
             }
 
             Button {
                 text: "Adicionar";
                 primary: true;
                 clicked => {
-                    root.add-url(root.new-url);
+                    root.add-url(root.new-url, root.add-mode);
                 }
             }
 
@@ -143,11 +174,17 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                if root.offer-video: ComboBox {
+                    width: 170px;
+                    model: ["Qualidade padrão", "Melhor", "Até 1080p", "Até 720p", "Até 480p", "Só áudio (MP3)"];
+                    current-index <=> root.offer-quality;
+                }
+
                 Button {
                     text: "Adicionar";
                     primary: true;
                     clicked => {
-                        root.accept-offer();
+                        root.accept-offer(root.offer-video ? root.offer-quality : 0);
                     }
                 }
 
@@ -155,6 +192,59 @@ export component MainWindow inherits Window {
                     text: "Ignorar";
                     clicked => {
                         root.dismiss-offer();
+                    }
+                }
+            }
+        }
+
+        // Faixa dos componentes de vídeo: nada é baixado sem o clique.
+        if root.tools-visible: Rectangle {
+            background: #1f6feb20;
+            border-width: 1px;
+            border-color: #1f6feb80;
+            border-radius: 4px;
+
+            HorizontalBox {
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: root.tools-title;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    if root.tools-installing: ProgressIndicator {
+                        progress: root.tools-progress;
+                        height: 6px;
+                    }
+
+                    Text {
+                        text: root.tools-detail;
+                        font-size: 11px;
+                        color: #808080;
+                        overflow: elide;
+                    }
+                }
+
+                if !root.tools-installing: Button {
+                    text: root.tools-update ? "Atualizar" : "Baixar componentes";
+                    primary: true;
+                    enabled: !root.tools-checking;
+                    clicked => {
+                        if (root.tools-update) {
+                            root.update-tools();
+                        } else {
+                            root.install-tools();
+                        }
+                    }
+                }
+
+                if !root.tools-installing: Button {
+                    text: "Agora não";
+                    clicked => {
+                        root.dismiss-tools();
                     }
                 }
             }
@@ -491,6 +581,40 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        HorizontalBox {
+            padding: 0px;
+            Text {
+                text: "Qualidade padrão dos vídeos:";
+                vertical-alignment: center;
+            }
+
+            ComboBox {
+                width: 170px;
+                model: ["Melhor", "Até 1080p", "Até 720p", "Até 480p", "Só áudio (MP3)"];
+                current-index <=> root.video-quality;
+                selected => {
+                    root.set-video-quality(self.current-index);
+                }
+            }
+
+            Text {
+                text: root.ytdlp-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                color: #808080;
+            }
+
+            if root.ytdlp-text != "": Button {
+                text: "Procurar atualizações";
+                enabled: !root.tools-installing && !root.tools-checking;
+                clicked => {
+                    root.update-tools();
                 }
             }
         }

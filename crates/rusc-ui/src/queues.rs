@@ -1,9 +1,10 @@
 //! Lista de downloads e filas como a janela mostra: filtro por fila, ordem,
 //! resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
 
-use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, to_item};
+use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, to_item, video};
 use rusc_ipc::{
-    DownloadId, DownloadInfo, MINUTES_PER_DAY, QueueConfig, QueueId, QueueInfo, Schedule, days,
+    DownloadId, DownloadInfo, MINUTES_PER_DAY, QueueConfig, QueueId, QueueInfo, Schedule,
+    ToolUpdate, ToolsInfo, days,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -25,6 +26,12 @@ pub struct View {
     infos: Vec<DownloadInfo>,
     /// Ids na mesma ordem das linhas de `model`.
     visible: Vec<DownloadId>,
+    /// Componentes de vídeo (`None` = o núcleo ainda não disse).
+    tools: Option<ToolsInfo>,
+    /// "Agora não": a faixa volta quando outro vídeo entrar na fila.
+    tools_dismissed: bool,
+    /// "Agora não" para estas versões novas; a faixa volta se sair outra.
+    updates_dismissed: Vec<ToolUpdate>,
 }
 
 impl Default for View {
@@ -38,6 +45,9 @@ impl Default for View {
             select_new_queue: false,
             infos: Vec::new(),
             visible: Vec::new(),
+            tools: None,
+            tools_dismissed: false,
+            updates_dismissed: Vec::new(),
         }
     }
 }
@@ -57,7 +67,37 @@ impl View {
             .then(|| self.queues.iter().find(|q| q.id == d.queue_id))
             .flatten()
             .map(|q| q.name.as_str());
-        to_item(d, queue_name)
+        to_item(d, queue_name, self.tools_ready())
+    }
+
+    fn tools_ready(&self) -> bool {
+        self.tools.as_ref().is_none_or(|t| t.missing.is_empty())
+    }
+
+    /// Mostra ou esconde a faixa dos componentes de vídeo.
+    fn refresh_tools(&self, w: &MainWindow) {
+        if let Some(t) = &self.tools {
+            let needed = !self.tools_dismissed && self.infos.iter().any(video::is_waiting);
+            let news = t.updates != self.updates_dismissed;
+            video::show_tools(w, t, needed, news);
+        }
+    }
+
+    pub fn set_tools(&mut self, w: &MainWindow, tools: ToolsInfo) {
+        let was_ready = self.tools_ready();
+        self.tools = Some(tools);
+        if self.tools_ready() != was_ready {
+            self.rebuild();
+        }
+        self.refresh_tools(w);
+    }
+
+    pub fn dismiss_tools(&mut self, w: &MainWindow) {
+        match &self.tools {
+            Some(t) if t.missing.is_empty() => self.updates_dismissed = t.updates.clone(),
+            _ => self.tools_dismissed = true,
+        }
+        self.refresh_tools(w);
     }
 
     /// Refaz as linhas visíveis (filtro, ordem ou nomes de fila mudaram).
@@ -68,13 +108,27 @@ impl View {
         self.model.set_vec(items);
     }
 
-    pub fn replace(&mut self, mut list: Vec<DownloadInfo>) {
+    pub fn replace(&mut self, w: &MainWindow, mut list: Vec<DownloadInfo>) {
         list.sort_by_key(sort_key);
         self.infos = list;
         self.rebuild();
+        self.refresh_tools(w);
     }
 
-    pub fn upsert(&mut self, info: DownloadInfo) {
+    pub fn upsert(&mut self, w: &MainWindow, info: DownloadInfo) {
+        let old = self.infos.iter().find(|d| d.id == info.id);
+        let was_waiting = old.is_some_and(video::is_waiting);
+        let waiting = video::is_waiting(&info);
+        self.upsert_row(info);
+        if waiting != was_waiting {
+            if waiting {
+                self.tools_dismissed = false;
+            }
+            self.refresh_tools(w);
+        }
+    }
+
+    fn upsert_row(&mut self, info: DownloadInfo) {
         match self.infos.iter().position(|d| d.id == info.id) {
             Some(i) => {
                 let old = &self.infos[i];
@@ -114,12 +168,13 @@ impl View {
         }
     }
 
-    pub fn remove(&mut self, id: DownloadId) {
+    pub fn remove(&mut self, w: &MainWindow, id: DownloadId) {
         self.infos.retain(|d| d.id != id);
         if let Some(row) = self.visible.iter().position(|&v| v == id) {
             self.visible.remove(row);
             self.model.remove(row);
         }
+        self.refresh_tools(w);
     }
 
     pub fn selected_queue(&self) -> Option<&QueueInfo> {

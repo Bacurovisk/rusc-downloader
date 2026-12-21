@@ -7,7 +7,7 @@
 use reqwest::Url;
 use std::collections::VecDeque;
 
-use crate::http;
+use crate::{http, video};
 
 /// Texto maior que isso não é um link só; nem vale ler.
 pub const MAX_TEXT_LEN: usize = 4096;
@@ -86,10 +86,14 @@ pub const EXTENSIONS: &[&str] = &[
 pub struct Offer {
     /// URL normalizada (a mesma forma que o banco guarda).
     pub url: String,
+    /// Nome provável do arquivo ou, para vídeo, de que site ele é.
     pub file_name: String,
+    /// Página de um site de vídeo conhecido (não um arquivo).
+    pub video: bool,
 }
 
-/// O texto copiado é um único link HTTP/HTTPS para um arquivo conhecido?
+/// O texto copiado é um único link HTTP/HTTPS para um arquivo conhecido ou
+/// para a página de um vídeo?
 pub fn offer_for(text: &str) -> Option<Offer> {
     if text.len() > MAX_TEXT_LEN {
         return None;
@@ -106,6 +110,13 @@ pub fn offer_for(text: &str) -> Option<Offer> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return None;
     }
+    if video::is_video_page(&url) {
+        return Some(Offer {
+            file_name: video::placeholder_name(&url),
+            url: url.to_string(),
+            video: true,
+        });
+    }
     let file_name = http::filename_from_url(&url)?;
     let ext = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
     if !EXTENSIONS.contains(&ext.as_str()) {
@@ -114,6 +125,7 @@ pub fn offer_for(text: &str) -> Option<Offer> {
     Some(Offer {
         url: url.to_string(),
         file_name,
+        video: false,
     })
 }
 
@@ -168,6 +180,10 @@ mod tests {
         // Query e fragmento não atrapalham.
         let o = offer_for("http://ex.com/v/Meu%20Video.mp4?token=abc#t=1").unwrap();
         assert_eq!(o.file_name, "Meu Video.mp4");
+        assert!(!o.video);
+        let o = offer_for("https://www.youtube.com/watch?v=abc").unwrap();
+        assert!(o.video);
+        assert_eq!(o.file_name, "Vídeo de youtube.com");
     }
 
     #[test]

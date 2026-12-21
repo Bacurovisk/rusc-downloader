@@ -3,7 +3,7 @@
 use rusc_core::{Engine, Store, http};
 use rusc_ipc::{
     AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, Schedule, Settings, SettingsPatch, days,
+    QueueId, Schedule, Settings, SettingsPatch, VideoQuality, days,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -104,6 +104,7 @@ fn settings(dir: &Path) -> Settings {
         speed_limit: 0,
         max_total: 0,
         clipboard_monitor: true,
+        video_quality: VideoQuality::P1080,
     }
 }
 
@@ -712,6 +713,7 @@ async fn clipboard_offers_each_file_link_once() {
         Some(Event::ClipboardOffer {
             url: "https://ex.com/a/setup.exe".into(),
             file_name: "setup.exe".into(),
+            video: false,
         })
     );
     assert_eq!(e.take_pending_offer(), None, "entregue uma vez só");

@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use rusc_ipc::{
     DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, Schedule,
-    Settings,
+    Settings, VideoQuality,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::segment::Segment;
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE downloads (
@@ -77,6 +77,9 @@ UPDATE downloads SET position = id;
 CREATE INDEX downloads_queue ON downloads (status, queue_id, position);
 "#;
 
+/// v4: vídeos pelo yt-dlp (`NULL` = arquivo comum; senão, a qualidade).
+const SCHEMA_V4: &str = "ALTER TABLE downloads ADD COLUMN video TEXT;";
+
 /// Fila como está no banco (o estado "aberta agora" é do motor).
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueRow {
@@ -107,6 +110,7 @@ pub struct DownloadRow {
     pub created_at: i64,
     pub queue_id: QueueId,
     pub position: i64,
+    pub video: Option<VideoQuality>,
 }
 
 impl DownloadRow {
@@ -135,6 +139,7 @@ impl DownloadRow {
             created_at: self.created_at,
             queue_id: self.queue_id,
             position: self.position,
+            video: self.video,
         }
     }
 }
@@ -151,6 +156,7 @@ pub struct NewDownload {
     pub connections: u32,
     pub status: DownloadStatus,
     pub queue_id: QueueId,
+    pub video: Option<VideoQuality>,
 }
 
 /// Resultado da sondagem salvo antes de começar a baixar.
@@ -202,7 +208,10 @@ impl Store {
         if version < 3 {
             conn.execute_batch(SCHEMA_V3)?;
         }
-        // Migrações futuras: `if version < 4 { ... }`
+        if version < 4 {
+            conn.execute_batch(SCHEMA_V4)?;
+        }
+        // Migrações futuras: `if version < 5 { ... }`
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -217,8 +226,8 @@ impl Store {
         let c = self.conn();
         c.execute(
             "INSERT INTO downloads (url, referrer, cookies, user_agent, dir, file_name, status,
-                                    connections, created_at, queue_id, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                                    connections, created_at, queue_id, video, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
                      (SELECT COALESCE(MAX(position), 0) + 1 FROM downloads))",
             params![
                 d.url,
@@ -230,7 +239,8 @@ impl Store {
                 d.status.as_str(),
                 d.connections,
                 now(),
-                d.queue_id
+                d.queue_id,
+                d.video.map(VideoQuality::as_str)
             ],
         )?;
         Ok(c.last_insert_rowid())
@@ -239,7 +249,7 @@ impl Store {
     const COLUMNS: &'static str =
         "id, url, referrer, dir, file_name, total_size, downloaded, status,
         connections, resumable, etag, last_modified, error, created_at, cookies, user_agent,
-        queue_id, position";
+        queue_id, position, video";
 
     fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRow> {
         let status: String = r.get(7)?;
@@ -262,6 +272,9 @@ impl Store {
             user_agent: r.get(15)?,
             queue_id: r.get(16)?,
             position: r.get(17)?,
+            video: r
+                .get::<_, Option<String>>(18)?
+                .map(|v| VideoQuality::parse(&v).unwrap_or_default()),
         })
     }
 
@@ -309,19 +322,20 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Downloads aguardando (id, fila), na ordem em que devem começar.
-    pub fn queued(&self) -> Result<Vec<(DownloadId, QueueId)>> {
+    /// Downloads aguardando (id, fila, é vídeo), na ordem em que devem começar.
+    pub fn queued(&self) -> Result<Vec<(DownloadId, QueueId, bool)>> {
         let c = self.conn();
         let mut stmt = c.prepare(
-            "SELECT id, queue_id FROM downloads WHERE status = 'queued' ORDER BY position, id",
+            "SELECT id, queue_id, video IS NOT NULL FROM downloads
+             WHERE status = 'queued' ORDER BY position, id",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Ids aguardando, na ordem (atalho para testes e diagnósticos).
     pub fn queued_ids(&self) -> Result<Vec<DownloadId>> {
-        Ok(self.queued()?.into_iter().map(|(id, _)| id).collect())
+        Ok(self.queued()?.into_iter().map(|(id, ..)| id).collect())
     }
 
     fn map_queue(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
@@ -547,6 +561,15 @@ impl Store {
         Ok(())
     }
 
+    /// Vídeo: tamanho (estimado até terminar) e bytes já baixados.
+    pub fn save_video_progress(&self, id: DownloadId, total: Option<u64>, done: u64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE downloads SET total_size = ?2, downloaded = ?3 WHERE id = ?1",
+            params![id, total.map(|v| v as i64), done as i64],
+        )?;
+        Ok(())
+    }
+
     pub fn set_file_name(&self, id: DownloadId, file_name: &str) -> Result<()> {
         self.conn().execute(
             "UPDATE downloads SET file_name = ?2 WHERE id = ?1",
@@ -685,6 +708,9 @@ impl Store {
         if let Some(v) = get("clipboard_monitor")? {
             s.clipboard_monitor = v != "0";
         }
+        if let Some(v) = get("video_quality")?.and_then(|v| VideoQuality::parse(&v)) {
+            s.video_quality = v;
+        }
         Ok(s)
     }
 
@@ -696,6 +722,7 @@ impl Store {
             ("default_connections", s.default_connections.to_string()),
             ("speed_limit", s.speed_limit.to_string()),
             ("max_total", s.max_total.to_string()),
+            ("video_quality", s.video_quality.as_str().to_owned()),
             (
                 "clipboard_monitor",
                 u8::from(s.clipboard_monitor).to_string(),
@@ -733,6 +760,7 @@ mod tests {
                 connections: 4,
                 status: DownloadStatus::Queued,
                 queue_id: MAIN_QUEUE,
+                video: None,
             })
             .unwrap()
     }
@@ -805,7 +833,10 @@ mod tests {
         assert!(!qs[0].schedule.enabled);
         let rows = s.list().unwrap();
         assert_eq!(rows.iter().map(|r| r.position).collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(s.queued().unwrap(), vec![(1, MAIN_QUEUE), (2, MAIN_QUEUE)]);
+        assert_eq!(
+            s.queued().unwrap(),
+            vec![(1, MAIN_QUEUE, false), (2, MAIN_QUEUE, false)]
+        );
     }
 
     #[test]
@@ -900,12 +931,14 @@ mod tests {
             speed_limit: 0,
             max_total: 0,
             clipboard_monitor: true,
+            video_quality: VideoQuality::P1080,
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
         let changed = Settings {
             speed_limit: 1024,
             max_total: 4,
             clipboard_monitor: false,
+            video_quality: VideoQuality::Audio,
             ..d.clone()
         };
         s.save_settings(&changed).unwrap();

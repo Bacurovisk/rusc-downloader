@@ -56,6 +56,99 @@ impl DownloadStatus {
     }
 }
 
+/// Qualidade pedida para um vídeo baixado pelo yt-dlp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VideoQuality {
+    /// A melhor disponível.
+    #[serde(rename = "best")]
+    Best,
+    /// Até 1080p (ou a mais próxima acima, se só houver maiores).
+    #[default]
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "480p")]
+    P480,
+    /// Só o áudio, convertido para MP3.
+    #[serde(rename = "audio")]
+    Audio,
+}
+
+impl VideoQuality {
+    pub const ALL: [Self; 5] = [Self::Best, Self::P1080, Self::P720, Self::P480, Self::Audio];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Best => "best",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+            Self::P480 => "480p",
+            Self::Audio => "audio",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|q| q.as_str() == s)
+    }
+}
+
+/// Andamento da instalação de um componente.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolProgress {
+    /// Nome para exibir (ex.: "ffmpeg").
+    pub name: String,
+    pub downloaded: u64,
+    /// `0` quando o servidor não informou.
+    pub total: u64,
+}
+
+/// Versão nova de um componente já instalado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolUpdate {
+    /// Nome para exibir (ex.: "yt-dlp").
+    pub name: String,
+    pub current: String,
+    pub latest: String,
+}
+
+/// Resultado da última verificação de versões novas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheck {
+    /// Ainda não verificou.
+    #[default]
+    Never,
+    Checking,
+    /// Verificou; as novidades (se houver) estão em [`ToolsInfo::updates`].
+    Done,
+    /// Sem internet, GitHub fora do ar etc.
+    Failed,
+}
+
+/// Situação dos componentes de vídeo (yt-dlp, ffmpeg e Deno).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolsInfo {
+    /// Nomes dos que não foram encontrados. Vazio = dá para baixar vídeos.
+    pub missing: Vec<String>,
+    /// Tamanho aproximado do download dos que faltam, em bytes.
+    pub download_size: u64,
+    /// Versão do yt-dlp em uso, se já foi consultada.
+    #[serde(default)]
+    pub ytdlp_version: Option<String>,
+    /// Instalação ou atualização em andamento.
+    #[serde(default)]
+    pub installing: Option<ToolProgress>,
+    /// Versões novas à espera de o usuário mandar instalar.
+    #[serde(default)]
+    pub updates: Vec<ToolUpdate>,
+    #[serde(default)]
+    pub check: UpdateCheck,
+    /// Por que a última instalação falhou.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Estado de um download como visto pelos clientes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadInfo {
@@ -85,6 +178,9 @@ pub struct DownloadInfo {
     /// Ordem na lista (menor = antes). Dentro de uma fila, define quem começa primeiro.
     #[serde(default)]
     pub position: i64,
+    /// Vídeo baixado pelo yt-dlp nesta qualidade (`None` = arquivo comum).
+    #[serde(default)]
+    pub video: Option<VideoQuality>,
 }
 
 /// Pedido para adicionar um download.
@@ -116,6 +212,11 @@ pub struct AddDownload {
     /// Fila de destino. `None` usa a fila Principal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_id: Option<QueueId>,
+    /// Baixar como vídeo, com o yt-dlp, nesta qualidade. `None` decide pelo
+    /// link: páginas de sites de vídeo conhecidos usam a qualidade padrão das
+    /// configurações; o resto é baixado como arquivo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoQuality>,
 }
 
 /// Dias da semana em bits: bit 0 = segunda ... bit 6 = domingo.
@@ -255,6 +356,9 @@ pub struct Settings {
     /// Oferecer para baixar links de arquivo copiados para a área de transferência.
     #[serde(default = "yes")]
     pub clipboard_monitor: bool,
+    /// Qualidade dos vídeos quando o pedido não especifica.
+    #[serde(default)]
+    pub video_quality: VideoQuality,
 }
 
 fn yes() -> bool {
@@ -276,6 +380,8 @@ pub struct SettingsPatch {
     pub max_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard_monitor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_quality: Option<VideoQuality>,
 }
 
 /// Pedido de um cliente. Formato JSON:
@@ -334,6 +440,12 @@ pub enum Request {
         id: DownloadId,
         to: MoveTo,
     },
+    /// Situação dos componentes de vídeo (yt-dlp, ffmpeg, Deno).
+    GetTools,
+    /// Baixa do GitHub oficial os componentes que faltam. Só a pedido do usuário.
+    InstallTools,
+    /// Verifica se há versão nova dos componentes e, só nesse caso, baixa.
+    UpdateTools,
     /// Mostra a janela (abre `rusc-ui` se nenhuma estiver conectada).
     ShowWindow,
     /// Encerra o núcleo (salvando o progresso).
@@ -361,6 +473,7 @@ pub enum ResponseData {
     Settings(Settings),
     Queue(QueueInfo),
     Queues(Vec<QueueInfo>),
+    Tools(ToolsInfo),
     Ok,
 }
 
@@ -395,6 +508,13 @@ pub enum Event {
         url: String,
         /// Nome provável do arquivo (tirado da URL), para exibir.
         file_name: String,
+        /// É a página de um vídeo (será baixado pelo yt-dlp).
+        #[serde(default)]
+        video: bool,
+    },
+    /// Os componentes de vídeo mudaram (instalação, andamento ou erro).
+    ToolsChanged {
+        tools: ToolsInfo,
     },
     /// O núcleo está encerrando (ex.: "Sair" na bandeja); a janela deve fechar.
     ShuttingDown,
@@ -504,8 +624,10 @@ mod tests {
                 event: Event::ClipboardOffer {
                     url: "https://ex.com/a.zip".into(),
                     file_name: "a.zip".into(),
+                    video: false,
                 },
             },
+            ServerMessage::ok(3, ResponseData::Tools(ToolsInfo::default())),
         ];
         for m in msgs {
             let json = serde_json::to_string(&m).unwrap();
@@ -616,6 +738,24 @@ mod tests {
         assert!(s.clipboard_monitor);
         let p: SettingsPatch = serde_json::from_str(r#"{"clipboard_monitor":false}"#).unwrap();
         assert_eq!(p.clipboard_monitor, Some(false));
+    }
+
+    #[test]
+    fn video_quality_json() {
+        for q in VideoQuality::ALL {
+            let json = serde_json::to_string(&q).unwrap();
+            assert_eq!(json, format!("\"{}\"", q.as_str()));
+            assert_eq!(VideoQuality::parse(q.as_str()), Some(q));
+        }
+        let a: AddDownload =
+            serde_json::from_str(r#"{"url":"https://ex.com/v","video":"720p"}"#).unwrap();
+        assert_eq!(a.video, Some(VideoQuality::P720));
+        // Configurações antigas, sem o campo.
+        let s: Settings = serde_json::from_str(
+            r#"{"download_dir":"d","max_concurrent":3,"default_connections":8,"speed_limit":0}"#,
+        )
+        .unwrap();
+        assert_eq!(s.video_quality, VideoQuality::P1080);
     }
 
     #[test]

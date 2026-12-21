@@ -16,7 +16,7 @@ anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs", "process"] }
 tokio-util = "0.7"
 futures-util = "0.3"
 # HTTP/1.1 + rustls (provedor aws-lc-rs, padrão do reqwest 0.13). Sem OpenSSL/SChannel.
@@ -26,6 +26,9 @@ percent-encoding = "2"
 dirs = "7"
 # Hora local para o agendador das filas.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Conferir e extrair os componentes de vídeo (yt-dlp, ffmpeg, Deno).
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 slint = "1.19"

@@ -23,6 +23,17 @@ pub fn build_client() -> Result<Client> {
         .context("falha ao criar o cliente HTTP")
 }
 
+/// Cliente que devolve o redirecionamento em vez de segui-lo.
+pub fn build_no_redirect_client() -> Result<Client> {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .http1_only()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("falha ao criar o cliente HTTP")
+}
+
 /// De onde o download veio: cabeçalhos copiados do navegador para que o
 /// servidor trate o Rusc como a mesma sessão (links que exigem login,
 /// proteção contra "hotlink" etc.).

@@ -10,12 +10,13 @@ slint::include_modules!();
 
 mod format;
 mod queues;
+mod video;
 
 use queues::View;
 use rusc_ipc::{
     AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MoveTo, PROTOCOL_VERSION,
     QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ServerMessage, Settings,
-    SettingsPatch, read_message, transport, write_message,
+    SettingsPatch, ToolsInfo, read_message, transport, write_message,
 };
 use slint::{ModelRc, Weak};
 use std::cell::RefCell;
@@ -34,8 +35,9 @@ enum UiUpdate {
     Status(String),
     /// Trazer a janela para a frente (pedido do ícone na bandeja).
     Show,
-    /// Link copiado para oferecer (URL, nome do arquivo).
-    Offer(String, String),
+    /// Link copiado para oferecer (URL, nome do arquivo, é vídeo).
+    Offer(String, String, bool),
+    Tools(ToolsInfo),
 }
 
 thread_local! {
@@ -57,7 +59,7 @@ fn main() -> anyhow::Result<()> {
     {
         let tx = cmd_tx.clone();
         let weak = window.as_weak();
-        window.on_add_url(move |url| {
+        window.on_add_url(move |url, mode| {
             let url = url.trim().to_owned();
             if url.is_empty() {
                 return;
@@ -66,10 +68,12 @@ fn main() -> anyhow::Result<()> {
             let _ = tx.send(Request::Add(AddDownload {
                 url,
                 queue_id,
+                video: video::quality_of_mode(mode),
                 ..Default::default()
             }));
             if let Some(w) = weak.upgrade() {
                 w.set_new_url("".into());
+                w.set_add_mode(0);
             }
         });
     }
@@ -85,7 +89,7 @@ fn main() -> anyhow::Result<()> {
     {
         let tx = cmd_tx.clone();
         let weak = window.as_weak();
-        window.on_accept_offer(move || {
+        window.on_accept_offer(move |mode| {
             let Some(w) = weak.upgrade() else { return };
             let url = w.get_offer_url().to_string();
             clear_offer(&w);
@@ -96,8 +100,38 @@ fn main() -> anyhow::Result<()> {
             let _ = tx.send(Request::Add(AddDownload {
                 url,
                 queue_id,
+                video: video::quality_of_mode(mode),
                 ..Default::default()
             }));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_set_video_quality(move |index| {
+            let _ = tx.send(Request::SetSettings(SettingsPatch {
+                video_quality: video::quality_of_mode(index + 1),
+                ..Default::default()
+            }));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_install_tools(move || {
+            let _ = tx.send(Request::InstallTools);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_update_tools(move || {
+            let _ = tx.send(Request::UpdateTools);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_dismiss_tools(move || {
+            if let Some(w) = weak.upgrade() {
+                VIEW.with_borrow_mut(|v| v.dismiss_tools(&w));
+            }
         });
     }
     {
@@ -280,9 +314,10 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
     let _ = slint::invoke_from_event_loop(move || {
         let Some(w) = weak.upgrade() else { return };
         match update {
-            UiUpdate::Replace(list) => VIEW.with_borrow_mut(|v| v.replace(list)),
-            UiUpdate::Upsert(info) => VIEW.with_borrow_mut(|v| v.upsert(info)),
-            UiUpdate::Remove(id) => VIEW.with_borrow_mut(|v| v.remove(id)),
+            UiUpdate::Replace(list) => VIEW.with_borrow_mut(|v| v.replace(&w, list)),
+            UiUpdate::Upsert(info) => VIEW.with_borrow_mut(|v| v.upsert(&w, info)),
+            UiUpdate::Remove(id) => VIEW.with_borrow_mut(|v| v.remove(&w, id)),
+            UiUpdate::Tools(t) => VIEW.with_borrow_mut(|v| v.set_tools(&w, t)),
             UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| v.set_queues(&w, list)),
             UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| v.upsert_queue(&w, q)),
             UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| v.remove_queue(&w, id)),
@@ -290,13 +325,16 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
                 w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
                 w.set_max_total(i32::try_from(s.max_total).unwrap_or(0));
                 w.set_clipboard_monitor(s.clipboard_monitor);
+                w.set_video_quality(video::index_of(s.video_quality));
                 if !s.clipboard_monitor {
                     clear_offer(&w);
                 }
             }
             UiUpdate::Status(text) => set_status(&w, text),
             UiUpdate::Show => bring_to_front(&w),
-            UiUpdate::Offer(url, name) => {
+            UiUpdate::Offer(url, name, is_video) => {
+                w.set_offer_video(is_video);
+                w.set_offer_quality(0);
                 w.set_offer_url(url.into());
                 w.set_offer_name(name.into());
                 show_without_focus(&w);
@@ -334,8 +372,13 @@ fn show_without_focus(w: &MainWindow) {
 }
 
 /// Linha da lista. `queue_name` é acrescentado aos detalhes (na visão "Todas as filas").
-fn to_item(d: &DownloadInfo, queue_name: Option<&str>) -> DownloadItem {
-    let mut detail = format::detail(d);
+/// `tools_ready`: os componentes de vídeo existem.
+fn to_item(d: &DownloadInfo, queue_name: Option<&str>, tools_ready: bool) -> DownloadItem {
+    let mut detail = if video::is_waiting(d) && !tools_ready {
+        "Na fila · aguardando os componentes de vídeo".to_owned()
+    } else {
+        format::detail(d)
+    };
     if let Some(q) = queue_name {
         detail = format!("{q} · {detail}");
     }
@@ -487,6 +530,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
             Request::ListQueues,
             Request::List,
             Request::GetSettings,
+            Request::GetTools,
         ];
         let mut ok = true;
         for request in hello {
@@ -546,6 +590,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Settings(s) => apply(weak, UiUpdate::Settings(s)),
                 ResponseData::Queues(list) => apply(weak, UiUpdate::Queues(list)),
                 ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
+                ResponseData::Tools(t) => apply(weak, UiUpdate::Tools(t)),
                 ResponseData::Hello { .. } | ResponseData::Ok => {}
             }
         }
@@ -559,9 +604,14 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             Event::QueueChanged { queue } => apply(weak, UiUpdate::QueueUpsert(queue)),
             Event::QueueRemoved { id } => apply(weak, UiUpdate::QueueRemoved(id)),
             Event::ShowWindow => apply(weak, UiUpdate::Show),
-            Event::ClipboardOffer { url, file_name } => {
-                apply(weak, UiUpdate::Offer(url, file_name));
+            Event::ClipboardOffer {
+                url,
+                file_name,
+                video,
+            } => {
+                apply(weak, UiUpdate::Offer(url, file_name, video));
             }
+            Event::ToolsChanged { tools } => apply(weak, UiUpdate::Tools(tools)),
             // Usuário escolheu "Sair" na bandeja: fecha a janela também, senão
             // ela iniciaria o núcleo de novo ao perder a conexão.
             Event::ShuttingDown => {

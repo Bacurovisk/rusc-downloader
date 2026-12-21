@@ -13,13 +13,17 @@
 //!    o progresso de cada segmento é salvo no banco (checkpoint).
 //! 5. Ao terminar, o `.rusc-part` é renomeado (operação instantânea, sem
 //!    copiar nem montar partes) e recebe o Mark-of-the-Web.
+//!
+//! Vídeos (yt-dlp) seguem a mesma fila, mas quem transfere é o processo externo
+//! (ver [`crate::video`]); só começam quando os componentes existem.
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
 use rusc_ipc::{
     AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, QueueInfo, Settings, SettingsPatch,
+    QueueId, QueueInfo, Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo, UpdateCheck,
+    VideoQuality,
 };
 use std::collections::HashMap;
 use std::fs::File;
@@ -38,6 +42,8 @@ use crate::http;
 use crate::ratelimit::RateLimiter;
 use crate::segment::{self, Segment};
 use crate::store::{DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store};
+use crate::tools::{self, Tool, Tools};
+use crate::video;
 
 /// Máximo de conexões por download.
 pub const MAX_CONNECTIONS: u32 = 32;
@@ -56,6 +62,13 @@ const SCHEDULE_MAX_SLEEP: Duration = Duration::from_secs(5 * 60);
 /// Folga ao acordar no início/fim de um horário: garante que o relógio já
 /// virou o minuto quando a conferência rodar.
 const SCHEDULE_MARGIN: Duration = Duration::from_millis(250);
+/// Primeira procura por versões novas dos componentes: logo depois de abrir,
+/// sem disputar com a inicialização.
+const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(10);
+/// Depois, uma vez por dia (há quem nunca desligue o PC).
+const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Sem internet ou sem componentes: tenta de novo em uma hora.
+const UPDATE_RETRY: Duration = Duration::from_secs(60 * 60);
 /// Limite de downloads simultâneos por fila.
 pub const MAX_PER_QUEUE: u32 = 20;
 /// Maior valor aceito para o limite total (todas as filas).
@@ -117,6 +130,37 @@ struct Inner {
     recent_offers: Mutex<clipboard::Recent>,
     /// Oferta à espera da janela que está abrindo (entregue no `Hello` dela).
     pending_offer: Mutex<Option<(Instant, Event)>>,
+    tools: Mutex<ToolsState>,
+}
+
+/// Componentes de vídeo e o que se sabe deles.
+struct ToolsState {
+    tools: Tools,
+    /// Versões já consultadas, com o caminho a que se referem.
+    versions: HashMap<Tool, (PathBuf, String)>,
+    /// Versões mais novas publicadas, na última verificação.
+    latest: HashMap<Tool, String>,
+    check: UpdateCheck,
+    installing: Option<ToolProgress>,
+    error: Option<String>,
+}
+
+impl ToolsState {
+    /// Versão do componente em uso, se já foi consultada.
+    fn current(&self, tool: Tool) -> Option<String> {
+        let (path, version) = self.versions.get(&tool)?;
+        (Some(path) == self.tools.program(tool).as_ref()).then(|| version.clone())
+    }
+
+    fn update_of(&self, tool: Tool) -> Option<ToolUpdate> {
+        let current = self.current(tool)?;
+        let latest = self.latest.get(&tool)?;
+        tools::is_newer(latest, &current).then(|| ToolUpdate {
+            name: tool.name().to_owned(),
+            current,
+            latest: latest.clone(),
+        })
+    }
 }
 
 /// Uma oferta que a janela não buscou nesse tempo é descartada (a janela não
@@ -135,6 +179,8 @@ struct Active {
 struct Live {
     downloaded: AtomicU64,
     speed: AtomicU64,
+    /// Tamanho total, quando só se sabe durante o download (vídeos). 0 = não se aplica.
+    total: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -155,6 +201,7 @@ impl Engine {
             speed_limit: 0,
             max_total: 0,
             clipboard_monitor: true,
+            video_quality: VideoQuality::default(),
         }
     }
 
@@ -177,6 +224,14 @@ impl Engine {
                 reschedule: tokio::sync::Notify::new(),
                 recent_offers: Mutex::new(clipboard::Recent::default()),
                 pending_offer: Mutex::new(None),
+                tools: Mutex::new(ToolsState {
+                    tools: Tools::new(std::env::temp_dir().join("rusc-tools")),
+                    versions: HashMap::new(),
+                    latest: HashMap::new(),
+                    check: UpdateCheck::Never,
+                    installing: None,
+                    error: None,
+                }),
             }),
         })
     }
@@ -189,6 +244,8 @@ impl Engine {
         }
         self.inner.refresh_gates();
         self.inner.schedule();
+        let updates = self.clone();
+        tokio::spawn(async move { updates.watch_updates().await });
         let this = self.clone();
         // Dorme até o próximo início ou fim de horário de alguma fila (no
         // máximo `SCHEDULE_MAX_SLEEP`); acorda antes se uma fila mudar.
@@ -413,6 +470,10 @@ impl Engine {
         } else {
             DownloadStatus::Queued
         };
+        // Com nome de arquivo (captura do navegador) o link já é o do arquivo.
+        let video = req.video.or_else(|| {
+            (file_name.is_empty() && video::is_video_page(&url)).then_some(settings.video_quality)
+        });
         let queue_id = req.queue_id.unwrap_or(MAIN_QUEUE);
         self.inner.queue_row(queue_id)?;
         let id = self.inner.store.insert(&NewDownload {
@@ -425,6 +486,7 @@ impl Engine {
             connections,
             status,
             queue_id,
+            video,
         })?;
         let info = self.get(id)?;
         let _ = self.inner.events.send(Event::DownloadAdded {
@@ -521,6 +583,15 @@ impl Engine {
         self.inner.stop_active(id).await;
         self.inner.store.delete(id)?;
         let _ = self.inner.events.send(Event::DownloadRemoved { id });
+        if row.video.is_some() {
+            let work = video::work_dir(Path::new(&row.dir), id);
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = tools::remove_dir(&work) {
+                    warn!("não foi possível apagar {}: {e}", work.display());
+                }
+            })
+            .await?;
+        }
         if !row.file_name.is_empty() {
             let final_path = Path::new(&row.dir).join(&row.file_name);
             remove_if_exists(&fileio::part_path(&final_path)).await;
@@ -548,7 +619,11 @@ impl Engine {
             .set_status(id, DownloadStatus::Paused, None)?;
         self.inner.stop_active(id).await;
 
+        // Vídeo: o link é de uma página; quem o confere é o yt-dlp, ao baixar.
         let check = async {
+            if row.video.is_some() {
+                return Ok(http::Probe::default());
+            }
             let probe = http::probe(&self.inner.client, url.as_str(), &row.origin())
                 .await
                 .context("o novo link não respondeu")?;
@@ -625,6 +700,7 @@ impl Engine {
         let event = Event::ClipboardOffer {
             url: offer.url.clone(),
             file_name: offer.file_name.clone(),
+            video: offer.video,
         };
         if crate::server::ui_connected() {
             let _ = self.inner.events.send(event);
@@ -640,6 +716,168 @@ impl Engine {
             .take()
             .filter(|(at, _)| at.elapsed() < OFFER_TTL)
             .map(|(_, e)| e)
+    }
+
+    /// Define onde procurar e instalar os componentes de vídeo (antes de [`Engine::start`]).
+    pub fn set_tools(&self, tools: Tools) {
+        lock(&self.inner.tools).tools = tools;
+    }
+
+    /// Situação dos componentes. Consulta as versões instaladas uma vez, em
+    /// segundo plano, e avisa os clientes quando souber.
+    pub async fn tools_info(&self) -> ToolsInfo {
+        let info = self.inner.tools_info();
+        if info.ytdlp_version.is_none() && info.installing.is_none() {
+            let inner = self.inner.clone();
+            tokio::spawn(async move {
+                if inner.refresh_versions().await {
+                    inner.emit_tools();
+                }
+            });
+        }
+        info
+    }
+
+    /// Baixa os componentes que faltam (o usuário confirmou na janela).
+    /// Continua em segundo plano; o andamento vai em [`Event::ToolsChanged`].
+    pub fn install_tools(&self) -> Result<ToolsInfo> {
+        let missing = lock(&self.inner.tools).tools.missing();
+        self.start_install(missing)
+    }
+
+    /// Procura versões novas e, só se houver, baixa (o usuário pediu na
+    /// janela). Continua em segundo plano, como [`Engine::install_tools`].
+    pub fn update_tools(&self) -> Result<ToolsInfo> {
+        if lock(&self.inner.tools).installing.is_some() {
+            bail!("já há uma instalação em andamento");
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            if !this.check_updates().await {
+                return;
+            }
+            let list = this.inner.outdated();
+            if list.is_empty() {
+                return;
+            }
+            let started = if this.inner.video_running() {
+                Err(anyhow!("pause os vídeos em andamento antes de atualizar"))
+            } else {
+                this.start_install(list)
+            };
+            if let Err(e) = started {
+                lock(&this.inner.tools).error = Some(format!("{e:#}"));
+                this.inner.emit_tools();
+            }
+        });
+        Ok(self.inner.tools_info())
+    }
+
+    /// Pergunta ao GitHub se há versões novas dos componentes instalados, sem
+    /// baixar nada. `false` se não deu para saber.
+    pub async fn check_updates(&self) -> bool {
+        let inner = &self.inner;
+        let tools = {
+            let mut state = lock(&inner.tools);
+            state.check = UpdateCheck::Checking;
+            state.error = None;
+            state.tools.clone()
+        };
+        inner.emit_tools();
+        inner.refresh_versions().await;
+        let mut ok = true;
+        for tool in Tool::UPDATABLE {
+            // O Deno do PC é de quem o instalou. Já um yt-dlp velho para de
+            // funcionar, então vale avisar mesmo que não seja o nosso.
+            if tool != Tool::YtDlp && !tools.is_own(tool) {
+                continue;
+            }
+            match tools.latest_version(tool).await {
+                Ok(v) => {
+                    lock(&inner.tools).latest.insert(tool, v);
+                }
+                Err(e) => {
+                    warn!("falha ao verificar a versão do {}: {e:#}", tool.name());
+                    ok = false;
+                }
+            }
+        }
+        lock(&inner.tools).check = if ok {
+            UpdateCheck::Done
+        } else {
+            UpdateCheck::Failed
+        };
+        inner.emit_tools();
+        ok
+    }
+
+    /// Verificação automática: ao abrir o Rusc e depois uma vez por dia.
+    async fn watch_updates(&self) {
+        let mut wait = UPDATE_FIRST_CHECK;
+        loop {
+            tokio::select! {
+                _ = self.inner.stop.cancelled() => return,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            let (installed, busy) = {
+                let state = lock(&self.inner.tools);
+                (
+                    state.tools.program(Tool::YtDlp).is_some(),
+                    state.installing.is_some(),
+                )
+            };
+            // Quem não usa vídeo não precisa de nenhuma consulta.
+            wait = if !installed || busy {
+                UPDATE_RETRY
+            } else if self.check_updates().await {
+                UPDATE_INTERVAL
+            } else {
+                UPDATE_RETRY
+            };
+        }
+    }
+
+    fn start_install(&self, list: Vec<Tool>) -> Result<ToolsInfo> {
+        if !lock(&self.inner.tools).tools.installable() {
+            bail!("a instalação automática dos componentes só existe no Windows");
+        }
+        let Some(&first) = list.first() else {
+            return Ok(self.inner.tools_info());
+        };
+        let tools = {
+            let mut state = lock(&self.inner.tools);
+            if state.installing.is_some() {
+                bail!("já há uma instalação em andamento");
+            }
+            // Enquanto isto existir, nenhum vídeo novo começa.
+            state.installing = Some(ToolProgress {
+                name: first.name().to_owned(),
+                downloaded: 0,
+                total: 0,
+            });
+            state.error = None;
+            state.tools.clone()
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                r = inner.install_all(&tools, &list) => r,
+                _ = inner.stop.cancelled() => return,
+            };
+            inner.refresh_versions().await;
+            {
+                let mut state = lock(&inner.tools);
+                state.installing = None;
+                state.error = result.err().map(|e| {
+                    warn!("{e:#}");
+                    format!("{e:#}")
+                });
+            }
+            inner.emit_tools();
+            inner.schedule();
+        });
+        self.inner.emit_tools();
+        Ok(self.inner.tools_info())
     }
 
     pub fn set_settings(&self, patch: SettingsPatch) -> Result<Settings> {
@@ -662,6 +900,9 @@ impl Engine {
             }
             if let Some(on) = patch.clipboard_monitor {
                 s.clipboard_monitor = on;
+            }
+            if let Some(q) = patch.video_quality {
+                s.video_quality = q;
             }
             s.clone()
         };
@@ -705,12 +946,108 @@ impl Inner {
 
     fn decorate(&self, row: &DownloadRow) -> DownloadInfo {
         match lock(&self.active).get(&row.id) {
-            Some(a) => row.to_info(
-                Some(a.live.downloaded.load(Ordering::Relaxed)),
-                a.live.speed.load(Ordering::Relaxed),
-            ),
+            Some(a) => {
+                let mut info = row.to_info(
+                    Some(a.live.downloaded.load(Ordering::Relaxed)),
+                    a.live.speed.load(Ordering::Relaxed),
+                );
+                let total = a.live.total.load(Ordering::Relaxed);
+                if total > 0 {
+                    info.total_size = Some(total);
+                }
+                info
+            }
             None => row.to_info(None, 0),
         }
+    }
+
+    fn tools_info(&self) -> ToolsInfo {
+        let state = lock(&self.tools);
+        let missing = state.tools.missing();
+        ToolsInfo {
+            download_size: missing.iter().map(|t| t.approx_size()).sum(),
+            missing: missing.iter().map(|t| t.name().to_owned()).collect(),
+            ytdlp_version: state.current(Tool::YtDlp),
+            updates: Tool::UPDATABLE
+                .into_iter()
+                .filter_map(|t| state.update_of(t))
+                .collect(),
+            check: state.check,
+            installing: state.installing.clone(),
+            error: state.error.clone(),
+        }
+    }
+
+    fn emit_tools(&self) {
+        let _ = self.events.send(Event::ToolsChanged {
+            tools: self.tools_info(),
+        });
+    }
+
+    /// Pergunta as versões aos programas. `false` se não soube a do yt-dlp.
+    async fn refresh_versions(&self) -> bool {
+        for tool in Tool::UPDATABLE {
+            let exe = lock(&self.tools).tools.program(tool);
+            let Some(exe) = exe else { continue };
+            let version = tools::version(&exe).await;
+            let mut state = lock(&self.tools);
+            match version {
+                Some(v) => state.versions.insert(tool, (exe, v)),
+                None => state.versions.remove(&tool),
+            };
+        }
+        lock(&self.tools).current(Tool::YtDlp).is_some()
+    }
+
+    /// Componentes com versão nova conhecida.
+    fn outdated(&self) -> Vec<Tool> {
+        let state = lock(&self.tools);
+        Tool::UPDATABLE
+            .into_iter()
+            .filter(|&t| state.update_of(t).is_some())
+            .collect()
+    }
+
+    /// Há algum vídeo baixando (e, portanto, componentes em uso)?
+    fn video_running(&self) -> bool {
+        let active: Vec<DownloadId> = lock(&self.active).keys().copied().collect();
+        active
+            .into_iter()
+            .any(|id| matches!(self.store.get(id), Ok(Some(r)) if r.video.is_some()))
+    }
+
+    async fn install_all(&self, tools: &Tools, list: &[Tool]) -> Result<()> {
+        for &tool in list {
+            info!("instalando {}", tool.name());
+            let mut last: Option<Instant> = None;
+            tools
+                .install(
+                    &self.client,
+                    tool,
+                    &tools.source(tool),
+                    |downloaded, total| {
+                        let done = total > 0 && downloaded == total;
+                        if !done && last.is_some_and(|t| t.elapsed() < TICK / 2) {
+                            return;
+                        }
+                        last = Some(Instant::now());
+                        lock(&self.tools).installing = Some(ToolProgress {
+                            name: tool.name().to_owned(),
+                            downloaded,
+                            total,
+                        });
+                        self.emit_tools();
+                    },
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Dá para baixar vídeos agora?
+    fn video_ready(&self) -> bool {
+        let state = lock(&self.tools);
+        state.installing.is_none() && state.tools.find().is_some()
     }
 
     fn info(&self, id: DownloadId) -> Result<Option<DownloadInfo>> {
@@ -919,6 +1256,8 @@ impl Inner {
             0 => usize::MAX,
             n => n as usize,
         };
+        // Sem os componentes, os vídeos esperam na fila sem prender os outros.
+        let video_ready = queued.iter().any(|d| d.2) && self.video_ready();
         let mut started = Vec::new();
         {
             let mut active = lock(&self.active);
@@ -926,11 +1265,11 @@ impl Inner {
             for a in active.values() {
                 *running.entry(a.queue_id).or_default() += 1;
             }
-            for (id, queue_id) in queued {
+            for (id, queue_id, is_video) in queued {
                 if active.len() >= max_total {
                     break;
                 }
-                if active.contains_key(&id) {
+                if active.contains_key(&id) || (is_video && !video_ready) {
                     continue;
                 }
                 // Fila inexistente (não deveria acontecer): vale a Principal.
@@ -1022,6 +1361,9 @@ async fn download(
     tokio::fs::create_dir_all(&dir)
         .await
         .with_context(|| format!("não foi possível criar a pasta {}", dir.display()))?;
+    if let Some(quality) = row.video {
+        return download_video(inner, &row, quality, cancel, live).await;
+    }
 
     let mut segs = inner.store.segments(id)?;
     let file: File;
@@ -1182,6 +1524,130 @@ async fn download(
     drop(ctx); // fecha o arquivo antes de renomear (obrigatório no Windows)
 
     finalize(inner, &row).await?;
+    Ok(true)
+}
+
+/// Baixa um vídeo com o yt-dlp e move o arquivo pronto para a pasta de destino.
+async fn download_video(
+    inner: &Arc<Inner>,
+    row: &DownloadRow,
+    quality: VideoQuality,
+    cancel: &CancellationToken,
+    live: &Arc<Live>,
+) -> Result<bool> {
+    let id = row.id;
+    // Absoluta: o yt-dlp roda com a pasta de trabalho como pasta atual.
+    let dir = &std::path::absolute(&row.dir)?;
+    let found = lock(&inner.tools).tools.find();
+    let job = video::Job {
+        tools: found.context("faltam componentes de vídeo (yt-dlp, ffmpeg ou Deno)")?,
+        url: row.url.clone(),
+        referrer: row.referrer.clone(),
+        quality,
+        work_dir: video::work_dir(dir, id),
+        connections: row.connections,
+        speed_limit: lock(&inner.settings).speed_limit,
+    };
+    live.downloaded.store(row.downloaded, Ordering::Relaxed);
+    live.total
+        .store(row.total_size.unwrap_or(0), Ordering::Relaxed);
+    let mut title = row.file_name.clone();
+    let mut updates = 0u32;
+    let result = video::run(&job, cancel, |update| {
+        let saved = match update {
+            video::Update::Info { title: t, size } => {
+                if !t.is_empty() {
+                    title = t;
+                }
+                live.total.store(size.unwrap_or(0), Ordering::Relaxed);
+                inner.store.save_probe(
+                    id,
+                    &ProbeUpdate {
+                        file_name: &http::sanitize_file_name(&title),
+                        total_size: size,
+                        resumable: true,
+                        etag: None,
+                        last_modified: None,
+                    },
+                )
+            }
+            video::Update::Progress {
+                downloaded,
+                total,
+                speed,
+            } => {
+                live.downloaded.store(downloaded, Ordering::Relaxed);
+                live.total.store(total.unwrap_or(0), Ordering::Relaxed);
+                live.speed.store(speed, Ordering::Relaxed);
+                updates += 1;
+                if updates % CHECKPOINT_EVERY == 0 {
+                    inner.store.save_video_progress(id, total, downloaded)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = saved {
+            warn!("falha ao salvar o andamento de {id}: {e:#}");
+        }
+        inner.emit_update(id);
+    })
+    .await;
+    live.speed.store(0, Ordering::Relaxed);
+    let total = live.total.load(Ordering::Relaxed);
+    let done = live.downloaded.load(Ordering::Relaxed);
+    inner
+        .store
+        .save_video_progress(id, (total > 0).then_some(total), done)?;
+    let Ok(Some(file)) = result else {
+        // Parado ou com erro: só fica a pasta se houver partes para continuar.
+        let work = job.work_dir;
+        tokio::task::spawn_blocking(move || {
+            let _ = tools::remove_dir(&work.join("tmp"));
+            let _ = std::fs::remove_dir(&work); // recusa se não estiver vazia
+        })
+        .await?;
+        return result.map(|_| false);
+    };
+
+    let size = tokio::fs::metadata(&file)
+        .await
+        .context("o yt-dlp não deixou o arquivo pronto")?
+        .len();
+    let ext = file
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mp4".to_owned());
+    if title.is_empty() {
+        title = "vídeo".to_owned();
+    }
+    let wanted = http::sanitize_file_name(&format!("{title}.{ext}"));
+    let target = {
+        let _naming = lock(&inner.naming);
+        let reserved = inner.store.reserved_names(&row.dir, id)?;
+        let target = fileio::unique_path_with(dir, &wanted, |n| reserved.iter().any(|r| r == n));
+        std::fs::rename(&file, &target)
+            .with_context(|| format!("não foi possível mover para {}", target.display()))?;
+        target
+    };
+    let name = target
+        .file_name()
+        .map_or(wanted, |n| n.to_string_lossy().into_owned());
+    inner.store.set_file_name(id, &name)?;
+    inner.store.save_video_progress(id, Some(size), size)?;
+    live.downloaded.store(size, Ordering::Relaxed);
+    live.total.store(size, Ordering::Relaxed);
+    inner.store.clear_cookies(id)?;
+    let (url, work) = (row.url.clone(), job.work_dir);
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = fileio::apply_mark_of_the_web(&target, &url, None) {
+            warn!("não foi possível gravar o Mark-of-the-Web: {e}");
+        }
+        if let Err(e) = tools::remove_dir(&work) {
+            warn!("não foi possível apagar {}: {e}", work.display());
+        }
+    })
+    .await?;
     Ok(true)
 }
 

@@ -32,6 +32,8 @@ percent-encoding.workspace = true
 dirs.workspace = true
 chrono.workspace = true
 tracing.workspace = true
+sha2.workspace = true
+zip.workspace = true
 tracing-subscriber.workspace = true
 
 # Bandeja do sistema, início automático e área de transferência (só Windows).
@@ -40,7 +42,9 @@ tray-icon = { version = "0.28", default-features = false }
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
