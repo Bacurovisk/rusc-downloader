@@ -49,6 +49,11 @@ export component MainWindow inherits Window {
     in-out property <int> speed-limit-kib;
     // Máximo de downloads ao mesmo tempo somando todas as filas (0 = sem limite).
     in-out property <int> max-total;
+    // Oferecer links de arquivo copiados para a área de transferência.
+    in-out property <bool> clipboard-monitor: true;
+    // Link copiado à espera de "Adicionar" ou "Ignorar" (vazio = nenhum).
+    in property <string> offer-url;
+    in property <string> offer-name;
 
     // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
     in property <[QueueItem]> queues;
@@ -60,6 +65,9 @@ export component MainWindow inherits Window {
     in-out property <QueueForm> form;
 
     callback add-url(string);
+    callback set-clipboard-monitor(bool);
+    callback accept-offer();
+    callback dismiss-offer();
     callback pause(int);
     callback resume(int);
     callback remove(int);
@@ -97,6 +105,57 @@ export component MainWindow inherits Window {
                 primary: true;
                 clicked => {
                     root.add-url(root.new-url);
+                }
+            }
+
+            CheckBox {
+                text: "Capturar links copiados";
+                checked <=> root.clipboard-monitor;
+                toggled => {
+                    root.set-clipboard-monitor(self.checked);
+                }
+            }
+        }
+
+        // Faixa de oferta: link de arquivo copiado para a área de transferência.
+        if root.offer-url != "": Rectangle {
+            background: #2e7d3220;
+            border-width: 1px;
+            border-color: #2e7d3280;
+            border-radius: 4px;
+
+            HorizontalBox {
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "Link copiado: " + root.offer-name;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.offer-url;
+                        font-size: 11px;
+                        color: #808080;
+                        overflow: elide;
+                    }
+                }
+
+                Button {
+                    text: "Adicionar";
+                    primary: true;
+                    clicked => {
+                        root.accept-offer();
+                    }
+                }
+
+                Button {
+                    text: "Ignorar";
+                    clicked => {
+                        root.dismiss-offer();
+                    }
                 }
             }
         }

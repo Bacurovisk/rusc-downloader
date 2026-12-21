@@ -15,6 +15,8 @@
 #[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
+mod clipwatch;
+#[cfg(windows)]
 mod tray;
 
 use anyhow::{Context, Result};
@@ -96,6 +98,11 @@ fn run(dir: &Path) -> Result<()> {
     let store = Store::open(&dir.join("rusc.db"))?;
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
     engine.start()?;
+    #[cfg(windows)]
+    if let Err(e) = clipwatch::start(ClipboardActions(engine.clone())) {
+        // O resto do núcleo funciona sem isso.
+        tracing::warn!("área de transferência não monitorada: {e:#}");
+    }
     info!("núcleo pronto (dados em {})", dir.display());
 
     let shutdown = CancellationToken::new();
@@ -207,5 +214,27 @@ impl tray::Actions for TrayActions {
     fn quit(&self) {
         info!("\"Sair\" escolhido na bandeja");
         self.shutdown.cancel();
+    }
+}
+
+/// Link de arquivo copiado: oferece na janela (abrindo-a se estiver fechada).
+#[cfg(windows)]
+struct ClipboardActions(Engine);
+
+#[cfg(windows)]
+impl clipwatch::Handler for ClipboardActions {
+    fn enabled(&self) -> bool {
+        self.0.settings().clipboard_monitor
+    }
+
+    fn text_copied(&self, text: &str) {
+        let Some(offer) = self.0.offer_clipboard(text) else {
+            return;
+        };
+        info!("link copiado oferecido: {}", offer.file_name);
+        if !server::ui_connected() {
+            // A janela recebe a oferta assim que se conectar.
+            rusc_core::window::open(&self.0);
+        }
     }
 }

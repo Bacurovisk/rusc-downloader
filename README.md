@@ -28,12 +28,12 @@ Leve no uso de memória, com interface simples e direta.
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 | Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
+| Área de transferência: link de arquivo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
 
 ### Planejado (v0.2+)
 
 - Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
 - Vídeos via `yt-dlp` (binário externo)
-- Monitor da área de transferência
 - Ação ao terminar uma fila (desligar ou suspender o PC)
 - Scan opcional com o Microsoft Defender
 - Plugins isolados (Lua/WASM)
@@ -60,7 +60,7 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão em `ext
 | Crate | Papel |
 |---|---|
 | `crates/rusc-ipc` | Protocolo: tipos das mensagens, enquadramento e transporte (named pipe). |
-| `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, filas e agendador, limite de velocidade e estado em SQLite. |
+| `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, filas e agendador, limite de velocidade, estado em SQLite e monitor da área de transferência. |
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge e Brave (JavaScript puro, sem build). |
@@ -131,6 +131,8 @@ Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
 `remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
+`clipboard_offer` (`url`, `file_name`) pede à janela para oferecer um link copiado; a opção é
+`clipboard_monitor` em `get_settings`/`set_settings`.
 Horários em minutos desde a meia-noite; `days` usa um bit por dia (bit 0 = segunda ... bit 6 = domingo). Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](crates/rusc-ipc/src/protocol.rs).
 Pelo `rusc-host` (ou seja, vindo do navegador) só passam `hello`, `add` e `show_window`.
@@ -174,6 +176,30 @@ frente a que já está aberta); o botão direito tem **Abrir janela**, **Pausar 
 Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas mostra a janela.
 No build de release o núcleo não abre console; o log vai para
 `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
+
+### Área de transferência
+
+Ao copiar um link `http://` ou `https://` de arquivo, a janela aparece (ou, se já estiver aberta,
+só mostra a oferta) com uma faixa **Link copiado: nome.ext** e os botões **Adicionar** e
+**Ignorar**. Nada é baixado sem você clicar em Adicionar; o link vai para a fila selecionada.
+A janela não rouba o foco do programa em que você está: o Windows só pisca o botão dela na
+barra de tarefas.
+
+- Liga/desliga em **Capturar links copiados**, ao lado do botão Adicionar (ligado por padrão;
+  fica salvo no banco).
+- Só é oferecido quando o texto copiado é **um único link** cujo nome termina numa extensão de
+  download: compactados (`zip`, `rar`, `7z`, `tar`, `gz`...), programas (`exe`, `msi`, `msix`,
+  `apk`, `dmg`, `deb`...), imagens de disco (`iso`, `img`, `vhd`...), vídeo (`mp4`, `mkv`,
+  `webm`...), áudio (`mp3`, `flac`, `m4a`...) e documentos (`pdf`, `epub`, `docx`, `xlsx`...).
+  Páginas e imagens ficam de fora. Lista completa em
+  [`crates/rusc-core/src/clipboard.rs`](crates/rusc-core/src/clipboard.rs).
+- O mesmo link não é oferecido de novo (o núcleo lembra os últimos 64 oferecidos) nem quando
+  já está na lista de downloads.
+- Conteúdo marcado por gerenciadores de senha (`ExcludeClipboardContentFromMonitorProcessing`)
+  é ignorado sem ser lido.
+- Sem polling: o núcleo registra uma janela invisível só de mensagens com
+  `AddClipboardFormatListener` e fica parado até o Windows avisar de uma cópia. O texto só é
+  lido com a opção ligada, e textos longos (mais de 4096 caracteres) são descartados sem copiar.
 
 ### Janela
 

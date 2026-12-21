@@ -284,6 +284,19 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Já existe um download (em qualquer estado) com essa URL?
+    pub fn has_url(&self, url: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM downloads WHERE url = ?1 LIMIT 1",
+                [url],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Nomes já reservados na pasta por outros downloads ainda não concluídos
     /// (o `.rusc-part` deles pode nem existir ainda).
     pub fn reserved_names(&self, dir: &str, except: DownloadId) -> Result<Vec<String>> {
@@ -669,6 +682,9 @@ impl Store {
         if let Some(v) = get("max_total")?.and_then(|v| v.parse().ok()) {
             s.max_total = v;
         }
+        if let Some(v) = get("clipboard_monitor")? {
+            s.clipboard_monitor = v != "0";
+        }
         Ok(s)
     }
 
@@ -680,6 +696,10 @@ impl Store {
             ("default_connections", s.default_connections.to_string()),
             ("speed_limit", s.speed_limit.to_string()),
             ("max_total", s.max_total.to_string()),
+            (
+                "clipboard_monitor",
+                u8::from(s.clipboard_monitor).to_string(),
+            ),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -879,11 +899,13 @@ mod tests {
             default_connections: 8,
             speed_limit: 0,
             max_total: 0,
+            clipboard_monitor: true,
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
         let changed = Settings {
             speed_limit: 1024,
             max_total: 4,
+            clipboard_monitor: false,
             ..d.clone()
         };
         s.save_settings(&changed).unwrap();

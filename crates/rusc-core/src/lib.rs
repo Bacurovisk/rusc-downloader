@@ -1,5 +1,6 @@
 //! Núcleo do Rusc Downloader.
 //!
+//! * [`clipboard`]: decide se um texto copiado é um link de arquivo a oferecer.
 //! * [`engine::Engine`]: fila, agendamento e execução dos downloads.
 //! * [`store::Store`]: estado persistente em SQLite (modo WAL).
 //! * [`segment`]: divisão do arquivo em partes para multi-conexão.
@@ -8,6 +9,7 @@
 //! * [`window`]: abre ou traz para a frente a janela (`rusc-ui`).
 //! * [`icon`]: ícone da bandeja desenhado em código.
 
+pub mod clipboard;
 pub mod engine;
 pub mod fileio;
 pub mod http;

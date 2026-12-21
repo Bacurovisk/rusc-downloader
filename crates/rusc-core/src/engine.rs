@@ -26,12 +26,13 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::clipboard;
 use crate::fileio;
 use crate::http;
 use crate::ratelimit::RateLimiter;
@@ -112,7 +113,15 @@ struct Inner {
     /// Acorda a tarefa dos horários para recalcular quando dormir (fila
     /// criada, alterada ou excluída).
     reschedule: tokio::sync::Notify,
+    /// Links já oferecidos pela área de transferência.
+    recent_offers: Mutex<clipboard::Recent>,
+    /// Oferta à espera da janela que está abrindo (entregue no `Hello` dela).
+    pending_offer: Mutex<Option<(Instant, Event)>>,
 }
+
+/// Uma oferta que a janela não buscou nesse tempo é descartada (a janela não
+/// abriu, por exemplo); não deve aparecer do nada mais tarde.
+const OFFER_TTL: Duration = Duration::from_secs(60);
 
 struct Active {
     queue_id: QueueId,
@@ -145,6 +154,7 @@ impl Engine {
             default_connections: 8,
             speed_limit: 0,
             max_total: 0,
+            clipboard_monitor: true,
         }
     }
 
@@ -165,6 +175,8 @@ impl Engine {
                 clock: Mutex::new(Arc::new(local_clock)),
                 stop: CancellationToken::new(),
                 reschedule: tokio::sync::Notify::new(),
+                recent_offers: Mutex::new(clipboard::Recent::default()),
+                pending_offer: Mutex::new(None),
             }),
         })
     }
@@ -590,6 +602,46 @@ impl Engine {
         self.get(id)
     }
 
+    /// Texto novo na área de transferência. Se for um link de arquivo que
+    /// ainda não foi oferecido nem está na lista, avisa a janela aberta (ou
+    /// guarda a oferta para a janela que vai abrir) e devolve a oferta.
+    /// Nada é baixado sem o usuário confirmar.
+    pub fn offer_clipboard(&self, text: &str) -> Option<clipboard::Offer> {
+        if !lock(&self.inner.settings).clipboard_monitor {
+            return None;
+        }
+        let offer = clipboard::offer_for(text)?;
+        if !lock(&self.inner.recent_offers).insert(&offer.url) {
+            return None;
+        }
+        match self.inner.store.has_url(&offer.url) {
+            Ok(false) => {}
+            Ok(true) => return None,
+            Err(e) => {
+                warn!("falha ao consultar o banco: {e:#}");
+                return None;
+            }
+        }
+        let event = Event::ClipboardOffer {
+            url: offer.url.clone(),
+            file_name: offer.file_name.clone(),
+        };
+        if crate::server::ui_connected() {
+            let _ = self.inner.events.send(event);
+        } else {
+            *lock(&self.inner.pending_offer) = Some((Instant::now(), event));
+        }
+        Some(offer)
+    }
+
+    /// Oferta guardada para a janela que acabou de se conectar.
+    pub fn take_pending_offer(&self) -> Option<Event> {
+        lock(&self.inner.pending_offer)
+            .take()
+            .filter(|(at, _)| at.elapsed() < OFFER_TTL)
+            .map(|(_, e)| e)
+    }
+
     pub fn set_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let new = {
             let mut s = lock(&self.inner.settings);
@@ -607,6 +659,9 @@ impl Engine {
             }
             if let Some(n) = patch.max_total {
                 s.max_total = n.min(MAX_TOTAL);
+            }
+            if let Some(on) = patch.clipboard_monitor {
+                s.clipboard_monitor = on;
             }
             s.clone()
         };

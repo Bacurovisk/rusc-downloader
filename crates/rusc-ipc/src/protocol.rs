@@ -252,6 +252,13 @@ pub struct Settings {
     /// com o limite de cada fila). `0` = sem limite.
     #[serde(default)]
     pub max_total: u32,
+    /// Oferecer para baixar links de arquivo copiados para a área de transferência.
+    #[serde(default = "yes")]
+    pub clipboard_monitor: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Alteração parcial das configurações: só os campos presentes mudam.
@@ -267,6 +274,8 @@ pub struct SettingsPatch {
     pub speed_limit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_monitor: Option<bool>,
 }
 
 /// Pedido de um cliente. Formato JSON:
@@ -380,6 +389,13 @@ pub enum Event {
     },
     /// Pede para a janela aparecer na frente (ex.: clique duplo no ícone da bandeja).
     ShowWindow,
+    /// Um link de arquivo foi copiado: a janela aparece e oferece adicioná-lo
+    /// (nada é baixado sem o usuário confirmar).
+    ClipboardOffer {
+        url: String,
+        /// Nome provável do arquivo (tirado da URL), para exibir.
+        file_name: String,
+    },
     /// O núcleo está encerrando (ex.: "Sair" na bandeja); a janela deve fechar.
     ShuttingDown,
 }
@@ -484,6 +500,12 @@ mod tests {
             ServerMessage::Event {
                 event: Event::ShuttingDown,
             },
+            ServerMessage::Event {
+                event: Event::ClipboardOffer {
+                    url: "https://ex.com/a.zip".into(),
+                    file_name: "a.zip".into(),
+                },
+            },
         ];
         for m in msgs {
             let json = serde_json::to_string(&m).unwrap();
@@ -583,6 +605,17 @@ mod tests {
         // Nenhum dia marcado: nunca abre.
         let none = Schedule { days: 0, ..s };
         assert!(!none.is_open(0, 120));
+    }
+
+    #[test]
+    fn old_settings_turn_clipboard_on() {
+        let s: Settings = serde_json::from_str(
+            r#"{"download_dir":"d","max_concurrent":3,"default_connections":8,"speed_limit":0}"#,
+        )
+        .unwrap();
+        assert!(s.clipboard_monitor);
+        let p: SettingsPatch = serde_json::from_str(r#"{"clipboard_monitor":false}"#).unwrap();
+        assert_eq!(p.clipboard_monitor, Some(false));
     }
 
     #[test]

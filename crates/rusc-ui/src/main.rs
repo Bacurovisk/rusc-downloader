@@ -34,6 +34,8 @@ enum UiUpdate {
     Status(String),
     /// Trazer a janela para a frente (pedido do ícone na bandeja).
     Show,
+    /// Link copiado para oferecer (URL, nome do arquivo).
+    Offer(String, String),
 }
 
 thread_local! {
@@ -68,6 +70,41 @@ fn main() -> anyhow::Result<()> {
             }));
             if let Some(w) = weak.upgrade() {
                 w.set_new_url("".into());
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_set_clipboard_monitor(move |on| {
+            let _ = tx.send(Request::SetSettings(SettingsPatch {
+                clipboard_monitor: Some(on),
+                ..Default::default()
+            }));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_accept_offer(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let url = w.get_offer_url().to_string();
+            clear_offer(&w);
+            if url.is_empty() {
+                return;
+            }
+            let queue_id = VIEW.with_borrow(|v| v.filter);
+            let _ = tx.send(Request::Add(AddDownload {
+                url,
+                queue_id,
+                ..Default::default()
+            }));
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_dismiss_offer(move || {
+            if let Some(w) = weak.upgrade() {
+                clear_offer(&w);
             }
         });
     }
@@ -252,11 +289,26 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::Settings(s) => {
                 w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
                 w.set_max_total(i32::try_from(s.max_total).unwrap_or(0));
+                w.set_clipboard_monitor(s.clipboard_monitor);
+                if !s.clipboard_monitor {
+                    clear_offer(&w);
+                }
             }
             UiUpdate::Status(text) => set_status(&w, text),
             UiUpdate::Show => bring_to_front(&w),
+            UiUpdate::Offer(url, name) => {
+                w.set_offer_url(url.into());
+                w.set_offer_name(name.into());
+                show_without_focus(&w);
+            }
         }
     });
+}
+
+/// Tira a faixa do link copiado.
+fn clear_offer(w: &MainWindow) {
+    w.set_offer_url("".into());
+    w.set_offer_name("".into());
 }
 
 /// Mostra, desminimiza e dá foco à janela. O núcleo libera o foco para nós
@@ -267,6 +319,17 @@ fn bring_to_front(w: &MainWindow) {
     w.window().with_winit_window(|win| {
         win.set_minimized(false);
         win.focus_window();
+    });
+}
+
+/// Mostra e desminimiza a janela sem tomar o foco de quem está usando outro
+/// programa: o Windows só pisca o botão na barra de tarefas.
+fn show_without_focus(w: &MainWindow) {
+    use slint::winit_030::{WinitWindowAccessor, winit::window::UserAttentionType};
+    let _ = w.show();
+    w.window().with_winit_window(|win| {
+        win.set_minimized(false);
+        win.request_user_attention(Some(UserAttentionType::Informational));
     });
 }
 
@@ -496,6 +559,9 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             Event::QueueChanged { queue } => apply(weak, UiUpdate::QueueUpsert(queue)),
             Event::QueueRemoved { id } => apply(weak, UiUpdate::QueueRemoved(id)),
             Event::ShowWindow => apply(weak, UiUpdate::Show),
+            Event::ClipboardOffer { url, file_name } => {
+                apply(weak, UiUpdate::Offer(url, file_name));
+            }
             // Usuário escolheu "Sair" na bandeja: fecha a janela também, senão
             // ela iniciaria o núcleo de novo ao perder a conexão.
             Event::ShuttingDown => {

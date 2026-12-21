@@ -113,14 +113,18 @@ where
                 break;
             }
         };
-        if ui_guard.is_none()
-            && matches!(&env.request, Request::Hello { client, .. } if client == UI_CLIENT)
-        {
+        let ui_hello = ui_guard.is_none()
+            && matches!(&env.request, Request::Hello { client, .. } if client == UI_CLIENT);
+        if ui_hello {
             ui_guard = Some(UiGuard::new());
         }
         let reply = dispatch(&engine, env.id, env.request, &shutdown).await;
         if tx.send(reply).await.is_err() {
             break;
+        }
+        // Janela aberta por causa de um link copiado: entrega a oferta.
+        if let Some(event) = ui_hello.then(|| engine.take_pending_offer()).flatten() {
+            let _ = tx.send(ServerMessage::Event { event }).await;
         }
     }
 

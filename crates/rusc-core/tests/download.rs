@@ -2,7 +2,7 @@
 
 use rusc_core::{Engine, Store, http};
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig,
+    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
     QueueId, Schedule, Settings, SettingsPatch, days,
 };
 use std::path::Path;
@@ -103,6 +103,7 @@ fn settings(dir: &Path) -> Settings {
         default_connections: 4,
         speed_limit: 0,
         max_total: 0,
+        clipboard_monitor: true,
     }
 }
 
@@ -697,4 +698,47 @@ async fn total_limit_across_queues() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(ids.iter().all(|&id| status(&e, id) == D));
     e.pause_all().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clipboard_offers_each_file_link_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let e = engine(&tmp.path().join("db"), tmp.path());
+    // Sem janela conectada a oferta fica guardada para a que vai abrir.
+    let o = e.offer_clipboard(" https://ex.com/a/setup.exe\n").unwrap();
+    assert_eq!(o.file_name, "setup.exe");
+    assert_eq!(
+        e.take_pending_offer(),
+        Some(Event::ClipboardOffer {
+            url: "https://ex.com/a/setup.exe".into(),
+            file_name: "setup.exe".into(),
+        })
+    );
+    assert_eq!(e.take_pending_offer(), None, "entregue uma vez só");
+    // O mesmo link de novo, texto comum e página: nada.
+    assert!(e.offer_clipboard("https://ex.com/a/setup.exe").is_none());
+    assert!(e.offer_clipboard("olá").is_none());
+    assert!(e.offer_clipboard("https://ex.com/").is_none());
+    // Link que já está na lista (pausado para não baixar de verdade).
+    e.add(AddDownload {
+        url: "https://ex.com/b.zip".into(),
+        start_paused: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(e.offer_clipboard("https://ex.com/b.zip").is_none());
+    // Desligado nas configurações.
+    e.set_settings(SettingsPatch {
+        clipboard_monitor: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(e.offer_clipboard("https://ex.com/c.iso").is_none());
+    assert!(!e.settings().clipboard_monitor);
+    e.set_settings(SettingsPatch {
+        clipboard_monitor: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(e.offer_clipboard("https://ex.com/c.iso").is_some());
 }
