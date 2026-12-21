@@ -159,6 +159,20 @@ async fn dispatch(
             }
             Request::GetSettings => ResponseData::Settings(engine.settings()),
             Request::SetSettings(patch) => ResponseData::Settings(engine.set_settings(patch)?),
+            Request::ListQueues => ResponseData::Queues(engine.queues()?),
+            Request::AddQueue(config) => ResponseData::Queue(engine.add_queue(config).await?),
+            Request::UpdateQueue { id, config } => {
+                ResponseData::Queue(engine.update_queue(id, config).await?)
+            }
+            Request::RemoveQueue { id } => {
+                engine.remove_queue(id).await?;
+                ResponseData::Ok
+            }
+            Request::StartQueueNow { id } => ResponseData::Queue(engine.start_queue_now(id)?),
+            Request::MoveToQueue { id, queue_id } => {
+                ResponseData::Download(engine.move_to_queue(id, queue_id).await?)
+            }
+            Request::Reorder { id, to } => ResponseData::Download(engine.reorder(id, to)?),
             Request::ShowWindow => {
                 crate::window::open(engine);
                 ResponseData::Ok

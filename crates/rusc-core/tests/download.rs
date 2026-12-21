@@ -1,7 +1,10 @@
 //! Testes de ponta a ponta com um servidor HTTP mínimo local.
 
 use rusc_core::{Engine, Store, http};
-use rusc_ipc::{AddDownload, DownloadId, DownloadInfo, DownloadStatus, Settings, SettingsPatch};
+use rusc_ipc::{
+    AddDownload, DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig,
+    QueueId, Schedule, Settings, SettingsPatch, days,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,6 +102,7 @@ fn settings(dir: &Path) -> Settings {
         max_concurrent: 3,
         default_connections: 4,
         speed_limit: 0,
+        max_total: 0,
     }
 }
 
@@ -378,4 +382,319 @@ async fn sends_browser_cookies_and_user_agent() {
         std::fs::read(tmp.path().join("capturado.bin")).unwrap(),
         *data
     );
+}
+
+fn add_to(e: &Engine, url: String, queue_id: QueueId) -> DownloadId {
+    e.add(AddDownload {
+        url,
+        queue_id: Some(queue_id),
+        ..Default::default()
+    })
+    .unwrap()
+    .id
+}
+
+fn status(e: &Engine, id: DownloadId) -> DownloadStatus {
+    e.get(id).unwrap().status
+}
+
+fn slow(e: &Engine, max_main: u32) {
+    e.set_settings(SettingsPatch {
+        speed_limit: Some(256 * 1024),
+        max_concurrent: Some(max_main),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_queue_has_its_own_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = serve(test_data(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    slow(&e, 1);
+    let other = e
+        .add_queue(QueueConfig {
+            name: "Outra".into(),
+            max_concurrent: 2,
+            schedule: Schedule::default(),
+        })
+        .await
+        .unwrap();
+    assert!(other.open);
+    let main: Vec<_> = (0..3).map(|i| add(&e, format!("{base}/m{i}"))).collect();
+    let second: Vec<_> = (0..3)
+        .map(|i| add_to(&e, format!("{base}/o{i}"), other.id))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let running = |ids: &[DownloadId]| {
+        ids.iter()
+            .filter(|&&id| status(&e, id) == DownloadStatus::Downloading)
+            .count()
+    };
+    assert_eq!(running(&main), 1);
+    assert_eq!(running(&second), 2);
+    assert_eq!(e.queues().unwrap().len(), 2);
+    assert!(
+        e.add_queue(QueueConfig {
+            name: " outra ".into(),
+            max_concurrent: 1,
+            schedule: Schedule::default(),
+        })
+        .await
+        .is_err(),
+        "nome repetido"
+    );
+    assert!(
+        e.add(AddDownload {
+            url: format!("{base}/x"),
+            queue_id: Some(999),
+            ..Default::default()
+        })
+        .is_err(),
+        "fila inexistente"
+    );
+
+    // Excluir a fila manda os downloads dela para a Principal.
+    e.remove_queue(other.id).await.unwrap();
+    for &id in &second {
+        assert_eq!(e.get(id).unwrap().queue_id, MAIN_QUEUE);
+    }
+    assert!(e.remove_queue(MAIN_QUEUE).await.is_err());
+    e.pause_all().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reorder_changes_who_starts_next() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = serve(test_data(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    slow(&e, 1);
+    let ids: Vec<_> = (0..3).map(|i| add(&e, format!("{base}/{i}"))).collect();
+    wait_for(&e, ids[0], "início", |i| {
+        i.status == DownloadStatus::Downloading
+    })
+    .await;
+    e.reorder(ids[2], MoveTo::Top).unwrap();
+    e.pause(ids[0]).await.unwrap();
+    wait_for(&e, ids[2], "início do reordenado", |i| {
+        i.status == DownloadStatus::Downloading
+    })
+    .await;
+    assert_eq!(status(&e, ids[1]), DownloadStatus::Queued);
+    e.pause_all().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_queue_waits_for_its_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = serve(test_data(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    slow(&e, 3);
+    // Segunda-feira, 00:30.
+    let now = Arc::new(std::sync::Mutex::new((0u8, 30u16, 0u8)));
+    {
+        let now = now.clone();
+        e.set_clock(Arc::new(move || *now.lock().unwrap()));
+    }
+    let set_time = |day: u8, minute: u16| *now.lock().unwrap() = (day, minute, 0);
+
+    let night = e
+        .add_queue(QueueConfig {
+            name: "Noite".into(),
+            max_concurrent: 2,
+            schedule: Schedule {
+                enabled: true,
+                start: 60,
+                stop: 7 * 60,
+                days: days::ALL,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(!night.open, "fora do horário");
+    let id = add_to(&e, format!("{base}/noite"), night.id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status(&e, id), DownloadStatus::Queued, "espera o horário");
+
+    // "Iniciar agora" abre fora do horário.
+    let forced = e.start_queue_now(night.id).unwrap();
+    assert!(forced.open && forced.forced);
+    wait_for(&e, id, "início forçado", |i| {
+        i.status == DownloadStatus::Downloading
+    })
+    .await;
+
+    // Entrou no horário: continua baixando, agora pelo horário.
+    set_time(0, 90);
+    e.check_schedules().await;
+    let q = e.queue(night.id).unwrap();
+    assert!(q.open && !q.forced);
+    assert_eq!(status(&e, id), DownloadStatus::Downloading);
+
+    // Saiu do horário: volta para a fila (não fica pausado) e guarda o progresso.
+    wait_for(&e, id, "progresso", |i| i.downloaded > 0).await;
+    set_time(0, 7 * 60 + 5);
+    e.check_schedules().await;
+    assert!(!e.queue(night.id).unwrap().open);
+    let info = wait_for(&e, id, "volta à fila", |i| {
+        i.status == DownloadStatus::Queued
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        status(&e, id),
+        DownloadStatus::Queued,
+        "não recomeça fora do horário"
+    );
+    assert!(info.downloaded > 0);
+
+    // Mudar o horário para incluir agora abre a fila na hora.
+    e.update_queue(
+        night.id,
+        QueueConfig {
+            name: "Noite".into(),
+            max_concurrent: 2,
+            schedule: Schedule {
+                enabled: true,
+                start: 7 * 60,
+                stop: 8 * 60,
+                days: days::MONDAY,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    wait_for(&e, id, "início no novo horário", |i| {
+        i.status == DownloadStatus::Downloading
+    })
+    .await;
+
+    // Mover para a Principal (sem agendamento) também funciona fora do horário.
+    set_time(1, 12 * 60);
+    e.check_schedules().await;
+    wait_for(&e, id, "parada", |i| i.status == DownloadStatus::Queued).await;
+    e.move_to_queue(id, MAIN_QUEUE).await.unwrap();
+    wait_for(&e, id, "início na Principal", |i| {
+        i.status == DownloadStatus::Downloading
+    })
+    .await;
+    e.pause_all().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduler_sleeps_until_next_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    // Segunda, 00:58:50.
+    e.set_clock(Arc::new(|| (0, 58, 50)));
+    // Sem fila agendada: só a espera máxima (5 min).
+    assert!(e.schedule_wait() > Duration::from_secs(299));
+    e.add_queue(QueueConfig {
+        name: "Noite".into(),
+        max_concurrent: 1,
+        schedule: Schedule {
+            enabled: true,
+            start: 60,
+            stop: 7 * 60,
+            days: days::ALL,
+        },
+    })
+    .await
+    .unwrap();
+    // 01:00 chega em 70 s (mais a folga).
+    let wait = e.schedule_wait();
+    assert!(
+        wait >= Duration::from_secs(70) && wait < Duration::from_secs(71),
+        "{wait:?}"
+    );
+}
+
+/// Com o relógio real: a fila abre no minuto exato, sem esperar uma checagem periódica.
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduler_wakes_on_the_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = serve(test_data(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    slow(&e, 1);
+    // Relógio falso que avança junto com o tempo real, começando em 00:59:58.
+    let t0 = std::time::Instant::now();
+    e.set_clock(Arc::new(move || {
+        let s = 59 * 60 + 58 + t0.elapsed().as_secs();
+        (0, (s / 60) as u16, (s % 60) as u8)
+    }));
+    let q = e
+        .add_queue(QueueConfig {
+            name: "Uma hora".into(),
+            max_concurrent: 1,
+            schedule: Schedule {
+                enabled: true,
+                start: 60,
+                stop: 2 * 60,
+                days: days::ALL,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(!q.open);
+    let id = add_to(&e, format!("{base}/agendado"), q.id);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(
+        status(&e, id),
+        DownloadStatus::Queued,
+        "00:59:59: ainda não"
+    );
+    // 01:00 chega ~2 s depois do início; o agendador acorda nessa hora.
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert_ne!(
+        status(&e, id),
+        DownloadStatus::Queued,
+        "começou às 01:00 sem atraso"
+    );
+    e.pause_all().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn total_limit_across_queues() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = serve(test_data(), true).await;
+    let e = engine(&tmp.path().join("db.sqlite"), tmp.path());
+    slow(&e, 3);
+    let s = e
+        .set_settings(SettingsPatch {
+            max_total: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(s.max_total, 3);
+    let other = e
+        .add_queue(QueueConfig {
+            name: "Outra".into(),
+            max_concurrent: 3,
+            schedule: Schedule::default(),
+        })
+        .await
+        .unwrap();
+    // Ordem: 2 na Principal, 2 na Outra, 1 na Principal. Cabem 3 no total.
+    let ids = [
+        add(&e, format!("{base}/a")),
+        add(&e, format!("{base}/b")),
+        add_to(&e, format!("{base}/c"), other.id),
+        add_to(&e, format!("{base}/d"), other.id),
+        add(&e, format!("{base}/e")),
+    ];
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let st: Vec<_> = ids.iter().map(|&id| status(&e, id)).collect();
+    use DownloadStatus::{Downloading as D, Queued as Q};
+    assert_eq!(st, [D, D, D, Q, Q], "os primeiros da lista entram");
+
+    // Liberar o limite total deixa cada fila usar o seu.
+    e.set_settings(SettingsPatch {
+        max_total: Some(0),
+        ..Default::default()
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(ids.iter().all(|&id| status(&e, id) == D));
+    e.pause_all().await.unwrap();
 }

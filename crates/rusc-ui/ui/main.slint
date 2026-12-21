@@ -1,7 +1,7 @@
 // Janela principal do Rusc Downloader.
 // Só exibe estado e envia comandos: quem baixa é o núcleo (rusc-core).
 
-import { Button, Palette, LineEdit, ListView, ProgressIndicator, SpinBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, Palette, LineEdit, ListView, ProgressIndicator, SpinBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
 
 export struct DownloadItem {
     id: int,
@@ -14,6 +14,26 @@ export struct DownloadItem {
     completed: bool,
     // Caminho completo do arquivo final (para "Abrir" e "Abrir pasta").
     path: string,
+    queue-id: int,
+}
+
+export struct QueueItem {
+    id: int,
+    name: string,
+}
+
+// Campos do painel "Nova fila" / "Editar fila".
+export struct QueueForm {
+    // 0 = fila nova.
+    id: int,
+    name: string,
+    max: int,
+    scheduled: bool,
+    // Horários digitados ("01:30", "1:30" ou "0130").
+    start: string,
+    stop: string,
+    // Segunda a domingo.
+    days: [bool],
 }
 
 export component MainWindow inherits Window {
@@ -27,15 +47,35 @@ export component MainWindow inherits Window {
     in property <string> status-text: "Conectando ao núcleo...";
     in-out property <string> new-url;
     in-out property <int> speed-limit-kib;
+    // Máximo de downloads ao mesmo tempo somando todas as filas (0 = sem limite).
+    in-out property <int> max-total;
+
+    // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
+    in property <[QueueItem]> queues;
+    in property <[string]> queue-choices: ["Todas as filas"];
+    in-out property <int> queue-index: 0;
+    in property <string> queue-summary;
+    in property <bool> can-start-queue-now;
+    in-out property <bool> editing-queue;
+    in-out property <QueueForm> form;
 
     callback add-url(string);
     callback pause(int);
     callback resume(int);
     callback remove(int);
     callback refresh-url(int, string);
-    callback apply-speed-limit(int);
+    callback apply-limits(int, int);
     callback open-file(string);
     callback open-folder(string);
+    callback queue-selected(int);
+    callback new-queue();
+    callback edit-queue();
+    callback save-queue(QueueForm);
+    callback delete-queue(int);
+    callback start-queue-now();
+    callback move-to-queue(int, int);
+    // 0 = topo, 1 = subir, 2 = descer, 3 = fim.
+    callback reorder(int, int);
 
     // Botões da lista: todos com a mesma largura, para as colunas ficarem alinhadas.
     private property <length> action-width: 112px;
@@ -61,12 +101,221 @@ export component MainWindow inherits Window {
             }
         }
 
+        HorizontalBox {
+            padding: 0px;
+            ComboBox {
+                width: 200px;
+                model: root.queue-choices;
+                current-index <=> root.queue-index;
+                selected => {
+                    root.queue-selected(self.current-index);
+                }
+            }
+
+            Button {
+                text: "Nova fila";
+                clicked => {
+                    root.new-queue();
+                }
+            }
+
+            Button {
+                text: "Editar fila";
+                enabled: root.queue-index > 0;
+                clicked => {
+                    root.edit-queue();
+                }
+            }
+
+            if root.can-start-queue-now: Button {
+                text: "Iniciar agora";
+                clicked => {
+                    root.start-queue-now();
+                }
+            }
+
+            Text {
+                text: root.queue-summary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                color: #808080;
+            }
+        }
+
+        if root.editing-queue: Rectangle {
+            border-width: 1px;
+            border-color: #88888860;
+            border-radius: 4px;
+
+            VerticalBox {
+                HorizontalBox {
+                    padding: 0px;
+                    Text {
+                        text: "Nome:";
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text <=> root.form.name;
+                        placeholder-text: "Ex.: Noite";
+                    }
+
+                    Text {
+                        text: "Simultâneos:";
+                        vertical-alignment: center;
+                    }
+
+                    SpinBox {
+                        width: 90px;
+                        minimum: 1;
+                        maximum: 20;
+                        value <=> root.form.max;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    CheckBox {
+                        text: "Só baixar no horário: das";
+                        checked <=> root.form.scheduled;
+                    }
+
+                    LineEdit {
+                        width: 80px;
+                        enabled: root.form.scheduled;
+                        placeholder-text: "HH:MM";
+                        horizontal-alignment: center;
+                        text <=> root.form.start;
+                    }
+
+                    Text {
+                        text: "às";
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        width: 80px;
+                        enabled: root.form.scheduled;
+                        placeholder-text: "HH:MM";
+                        horizontal-alignment: center;
+                        text <=> root.form.stop;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    for day[i] in ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]: CheckBox {
+                        text: day;
+                        enabled: root.form.scheduled;
+                        checked: root.form.days[i];
+                        toggled => {
+                            root.form.days[i] = self.checked;
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    Text {
+                        text: "Fim antes do início = passa da meia-noite; início igual ao fim = 24 horas.";
+                        font-size: 11px;
+                        color: #808080;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+
+                    // A Principal (id 1) não pode ser excluída.
+                    if root.form.id > 1: Button {
+                        text: "Excluir fila";
+                        clicked => {
+                            root.delete-queue(root.form.id);
+                        }
+                    }
+
+                    Button {
+                        text: "Cancelar";
+                        clicked => {
+                            root.editing-queue = false;
+                        }
+                    }
+
+                    Button {
+                        text: "Salvar";
+                        primary: true;
+                        clicked => {
+                            root.save-queue(root.form);
+                        }
+                    }
+                }
+            }
+        }
+
         ListView {
             for item in root.downloads: Rectangle {
                 height: 72px;
                 border-width: 1px;
                 border-color: #88888840;
                 border-radius: 4px;
+
+                // Clique com o botão direito: mudar a ordem ou a fila.
+                ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Mover para o topo";
+                            enabled: !item.completed;
+                            activated => {
+                                root.reorder(item.id, 0);
+                            }
+                        }
+
+                        MenuItem {
+                            title: "Subir";
+                            enabled: !item.completed;
+                            activated => {
+                                root.reorder(item.id, 1);
+                            }
+                        }
+
+                        MenuItem {
+                            title: "Descer";
+                            enabled: !item.completed;
+                            activated => {
+                                root.reorder(item.id, 2);
+                            }
+                        }
+
+                        MenuItem {
+                            title: "Mover para o fim";
+                            enabled: !item.completed;
+                            activated => {
+                                root.reorder(item.id, 3);
+                            }
+                        }
+
+                        MenuSeparator { }
+
+                        Menu {
+                            title: "Mover para a fila";
+                            for q in root.queues: MenuItem {
+                                title: q.name;
+                                enabled: q.id != item.queue-id;
+                                activated => {
+                                    root.move-to-queue(item.id, q.id);
+                                }
+                            }
+                        }
+                    }
+                }
 
                 HorizontalBox {
                     // Coluna do nome e da barra: fica com todo o espaço que sobra,
@@ -190,7 +439,7 @@ export component MainWindow inherits Window {
         HorizontalBox {
             padding: 0px;
             Text {
-                text: "Limite (KiB/s, 0 = sem limite):";
+                text: "Velocidade máx. KiB/s:";
                 vertical-alignment: center;
             }
 
@@ -198,13 +447,25 @@ export component MainWindow inherits Window {
                 minimum: 0;
                 maximum: 1000000;
                 value <=> root.speed-limit-kib;
-                width: 140px;
+                width: 120px;
+            }
+
+            Text {
+                text: "Máx. simultâneos (todas as filas):";
+                vertical-alignment: center;
+            }
+
+            SpinBox {
+                minimum: 0;
+                maximum: 100;
+                value <=> root.max-total;
+                width: 90px;
             }
 
             Button {
                 text: "Aplicar";
                 clicked => {
-                    root.apply-speed-limit(root.speed-limit-kib);
+                    root.apply-limits(root.speed-limit-kib, root.max-total);
                 }
             }
 

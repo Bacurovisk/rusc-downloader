@@ -1,0 +1,431 @@
+//! Lista de downloads e filas como a janela mostra: filtro por fila, ordem,
+//! resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
+
+use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, to_item};
+use rusc_ipc::{
+    DownloadId, DownloadInfo, MINUTES_PER_DAY, QueueConfig, QueueId, QueueInfo, Schedule, days,
+};
+use slint::{Model, ModelRc, SharedString, VecModel};
+use std::rc::Rc;
+
+/// Primeira opção do seletor de filas.
+const ALL_QUEUES: &str = "Todas as filas";
+
+/// Estado da lista na thread da interface.
+pub struct View {
+    pub model: Rc<VecModel<DownloadItem>>,
+    pub queue_items: Rc<VecModel<QueueItem>>,
+    pub queue_choices: Rc<VecModel<SharedString>>,
+    pub queues: Vec<QueueInfo>,
+    /// Fila mostrada (`None` = todas). Downloads novos vão para ela.
+    pub filter: Option<QueueId>,
+    /// "Nova fila" foi salva: selecionar a fila quando ela chegar.
+    pub select_new_queue: bool,
+    /// Todos os downloads, na ordem (posição, id).
+    infos: Vec<DownloadInfo>,
+    /// Ids na mesma ordem das linhas de `model`.
+    visible: Vec<DownloadId>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            model: Rc::new(VecModel::default()),
+            queue_items: Rc::new(VecModel::default()),
+            queue_choices: Rc::new(VecModel::from(vec![SharedString::from(ALL_QUEUES)])),
+            queues: Vec::new(),
+            filter: None,
+            select_new_queue: false,
+            infos: Vec::new(),
+            visible: Vec::new(),
+        }
+    }
+}
+
+fn sort_key(d: &DownloadInfo) -> (i64, DownloadId) {
+    (d.position, d.id)
+}
+
+impl View {
+    fn shows(&self, d: &DownloadInfo) -> bool {
+        self.filter.is_none_or(|q| d.queue_id == q)
+    }
+
+    fn item(&self, d: &DownloadInfo) -> DownloadItem {
+        // Na visão "Todas", diz de que fila é (se houver mais de uma).
+        let queue_name = (self.filter.is_none() && self.queues.len() > 1)
+            .then(|| self.queues.iter().find(|q| q.id == d.queue_id))
+            .flatten()
+            .map(|q| q.name.as_str());
+        to_item(d, queue_name)
+    }
+
+    /// Refaz as linhas visíveis (filtro, ordem ou nomes de fila mudaram).
+    fn rebuild(&mut self) {
+        let shown: Vec<&DownloadInfo> = self.infos.iter().filter(|d| self.shows(d)).collect();
+        self.visible = shown.iter().map(|d| d.id).collect();
+        let items: Vec<DownloadItem> = shown.iter().map(|d| self.item(d)).collect();
+        self.model.set_vec(items);
+    }
+
+    pub fn replace(&mut self, mut list: Vec<DownloadInfo>) {
+        list.sort_by_key(sort_key);
+        self.infos = list;
+        self.rebuild();
+    }
+
+    pub fn upsert(&mut self, info: DownloadInfo) {
+        match self.infos.iter().position(|d| d.id == info.id) {
+            Some(i) => {
+                let old = &self.infos[i];
+                let moved = old.position != info.position || old.queue_id != info.queue_id;
+                if moved {
+                    self.infos[i] = info;
+                    self.infos.sort_by_key(sort_key);
+                    self.rebuild();
+                } else {
+                    // Caso comum (progresso): só atualiza a linha.
+                    if let Some(row) = self.visible.iter().position(|&id| id == info.id) {
+                        self.model.set_row_data(row, self.item(&info));
+                    }
+                    self.infos[i] = info;
+                }
+            }
+            None => {
+                let at_end = self
+                    .infos
+                    .last()
+                    .is_none_or(|last| sort_key(last) < sort_key(&info));
+                let shows = self.shows(&info);
+                self.infos.push(info);
+                if at_end {
+                    if shows {
+                        let info = self.infos.last().expect("acabou de entrar");
+                        self.visible.push(info.id);
+                        self.model.push(self.item(info));
+                    }
+                } else {
+                    self.infos.sort_by_key(sort_key);
+                    if shows {
+                        self.rebuild();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove(&mut self, id: DownloadId) {
+        self.infos.retain(|d| d.id != id);
+        if let Some(row) = self.visible.iter().position(|&v| v == id) {
+            self.visible.remove(row);
+            self.model.remove(row);
+        }
+    }
+
+    pub fn selected_queue(&self) -> Option<&QueueInfo> {
+        let id = self.filter?;
+        self.queues.iter().find(|q| q.id == id)
+    }
+
+    /// Escolha no seletor: 0 = todas, `n` = n-ésima fila.
+    pub fn select(&mut self, w: &MainWindow, index: usize) {
+        self.filter = index
+            .checked_sub(1)
+            .and_then(|i| self.queues.get(i))
+            .map(|q| q.id);
+        self.refresh_queue_bar(w);
+        self.rebuild();
+    }
+
+    fn refresh_queue_models(&self) {
+        self.queue_items.set_vec(
+            self.queues
+                .iter()
+                .map(|q| QueueItem {
+                    id: i32::try_from(q.id).unwrap_or(i32::MAX),
+                    name: q.name.clone().into(),
+                })
+                .collect::<Vec<_>>(),
+        );
+        let mut choices = vec![SharedString::from(ALL_QUEUES)];
+        choices.extend(
+            self.queues
+                .iter()
+                .map(|q| SharedString::from(q.name.as_str())),
+        );
+        self.queue_choices.set_vec(choices);
+    }
+
+    /// Seletor, resumo e botão "Iniciar agora" da fila selecionada.
+    pub fn refresh_queue_bar(&self, w: &MainWindow) {
+        let index = self
+            .filter
+            .and_then(|id| self.queues.iter().position(|q| q.id == id))
+            .map_or(0, |i| i + 1);
+        w.set_queue_index(i32::try_from(index).unwrap_or(0));
+        let q = self.selected_queue();
+        w.set_queue_summary(
+            q.map_or_else(
+                || "Botão direito num download: mudar a ordem ou a fila".to_owned(),
+                summary,
+            )
+            .into(),
+        );
+        w.set_can_start_queue_now(q.is_some_and(|q| !q.open));
+    }
+
+    pub fn set_queues(&mut self, w: &MainWindow, mut list: Vec<QueueInfo>) {
+        list.sort_by_key(|q| q.id);
+        self.queues = list;
+        if self.selected_queue().is_none() {
+            self.filter = None;
+        }
+        self.refresh_queue_models();
+        self.refresh_queue_bar(w);
+        self.rebuild();
+    }
+
+    pub fn upsert_queue(&mut self, w: &MainWindow, q: QueueInfo) {
+        let id = q.id;
+        let names_changed = match self.queues.iter_mut().find(|x| x.id == id) {
+            Some(old) => {
+                let renamed = old.name != q.name;
+                *old = q;
+                renamed
+            }
+            None => {
+                self.queues.push(q);
+                self.queues.sort_by_key(|q| q.id);
+                if std::mem::take(&mut self.select_new_queue) {
+                    self.filter = Some(id);
+                }
+                true
+            }
+        };
+        if names_changed {
+            self.refresh_queue_models();
+            self.rebuild();
+        }
+        self.refresh_queue_bar(w);
+    }
+
+    pub fn remove_queue(&mut self, w: &MainWindow, id: QueueId) {
+        self.queues.retain(|q| q.id != id);
+        if self.filter == Some(id) {
+            self.filter = None;
+        }
+        self.refresh_queue_models();
+        self.refresh_queue_bar(w);
+        self.rebuild();
+    }
+}
+
+fn hhmm(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// "todos os dias", "seg a sex", "sáb e dom" ou a lista ("seg, qua, sex").
+pub fn days_text(bits: u8) -> String {
+    const NAMES: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+    match bits & days::ALL {
+        days::ALL => "todos os dias".into(),
+        days::WEEKDAYS => "seg a sex".into(),
+        b if b == days::SATURDAY | days::SUNDAY => "sáb e dom".into(),
+        0 => "nenhum dia".into(),
+        b => NAMES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| b & (1 << i) != 0)
+            .map(|(_, n)| *n)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// Resumo da fila: "Até 2 por vez · seg a sex, 01:00–07:00 · aguardando o horário".
+pub fn summary(q: &QueueInfo) -> String {
+    let limit = format!("Até {} por vez", q.max_concurrent);
+    let s = q.schedule;
+    if !s.enabled {
+        return format!("{limit} · sem horário");
+    }
+    let state = if q.forced {
+        "iniciada fora do horário"
+    } else if q.open {
+        "no horário"
+    } else {
+        "aguardando o horário"
+    };
+    format!(
+        "{limit} · {}, {}–{} · {state}",
+        days_text(s.days),
+        hhmm(s.start),
+        hhmm(s.stop)
+    )
+}
+
+/// Lê um horário digitado: "01:30", "1:30", "1h30", "0130", "130" ou "1" (= 01:00).
+/// Devolve minutos desde a meia-noite.
+pub fn parse_time(text: &str) -> Option<u16> {
+    let t = text.trim().to_lowercase();
+    let (h, m) = match t.split_once([':', 'h', '.']) {
+        Some((h, m)) => (h.trim(), if m.trim().is_empty() { "0" } else { m.trim() }),
+        None if t.len() > 2 => t.split_at(t.len() - 2),
+        None => (t.as_str(), "0"),
+    };
+    let all_digits =
+        |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(h) || !all_digits(m) {
+        return None;
+    }
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+fn form_from(id: QueueId, name: &str, max: u32, s: Schedule) -> QueueForm {
+    let days: Vec<bool> = (0..7).map(|i| s.days & (1 << i) != 0).collect();
+    QueueForm {
+        id: i32::try_from(id).unwrap_or(0),
+        name: name.into(),
+        max: i32::try_from(max).unwrap_or(1),
+        scheduled: s.enabled,
+        start: hhmm(s.start.min(MINUTES_PER_DAY - 1)).into(),
+        stop: hhmm(s.stop.min(MINUTES_PER_DAY - 1)).into(),
+        days: ModelRc::new(VecModel::from(days)),
+    }
+}
+
+/// Painel vazio para "Nova fila" (horário sugerido: madrugada, todos os dias).
+pub fn new_form() -> QueueForm {
+    form_from(0, "", 2, Schedule::default())
+}
+
+pub fn form_of(q: &QueueInfo) -> QueueForm {
+    form_from(q.id, &q.name, q.max_concurrent, q.schedule)
+}
+
+/// Valida o painel. O núcleo valida de novo; aqui é para o painel não fechar
+/// com um erro simples.
+pub fn config_of(f: &QueueForm, queues: &[QueueInfo]) -> Result<QueueConfig, String> {
+    let name = f.name.trim().to_owned();
+    if name.is_empty() {
+        return Err("dê um nome para a fila".into());
+    }
+    let id = QueueId::from(f.id);
+    if queues
+        .iter()
+        .any(|q| q.id != id && q.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(format!("já existe uma fila chamada \"{name}\""));
+    }
+    // Sem horário ligado, um campo inválido não impede salvar (mantém o padrão).
+    let time = |text: &str, label: &str, default: u16| match parse_time(text) {
+        Some(m) => Ok(m),
+        None if !f.scheduled => Ok(default),
+        None => Err(format!(
+            "horário de {label} inválido: \"{}\" (use HH:MM, ex.: 01:30)",
+            text.trim()
+        )),
+    };
+    let defaults = Schedule::default();
+    let start = time(&f.start, "início", defaults.start)?;
+    let stop = time(&f.stop, "fim", defaults.stop)?;
+    let days = f
+        .days
+        .iter()
+        .take(7)
+        .enumerate()
+        .fold(0u8, |acc, (i, on)| if on { acc | (1 << i) } else { acc });
+    if f.scheduled && days == 0 {
+        return Err("marque pelo menos um dia da semana".into());
+    }
+    Ok(QueueConfig {
+        name,
+        max_concurrent: u32::try_from(f.max.clamp(1, 20)).unwrap_or(1),
+        schedule: Schedule {
+            enabled: f.scheduled,
+            start,
+            stop,
+            days,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(id: QueueId, name: &str) -> QueueInfo {
+        QueueInfo {
+            id,
+            name: name.into(),
+            max_concurrent: 2,
+            schedule: Schedule {
+                enabled: true,
+                start: 60,
+                stop: 7 * 60,
+                days: days::WEEKDAYS,
+            },
+            open: false,
+            forced: false,
+        }
+    }
+
+    #[test]
+    fn days_and_summary() {
+        assert_eq!(days_text(days::ALL), "todos os dias");
+        assert_eq!(days_text(days::WEEKDAYS), "seg a sex");
+        assert_eq!(days_text(days::SATURDAY | days::SUNDAY), "sáb e dom");
+        assert_eq!(
+            days_text(days::MONDAY | days::WEDNESDAY | days::SUNDAY),
+            "seg, qua, dom"
+        );
+        let q = queue(2, "Noite");
+        assert_eq!(
+            summary(&q),
+            "Até 2 por vez · seg a sex, 01:00–07:00 · aguardando o horário"
+        );
+        let mut free = q.clone();
+        free.schedule.enabled = false;
+        assert_eq!(summary(&free), "Até 2 por vez · sem horário");
+        assert_eq!(parse_time("01:30"), Some(90));
+        assert_eq!(parse_time(" 1:07 "), Some(67));
+        assert_eq!(parse_time("1h30"), Some(90));
+        assert_eq!(parse_time("23h"), Some(23 * 60));
+        assert_eq!(parse_time("0130"), Some(90));
+        assert_eq!(parse_time("930"), Some(9 * 60 + 30));
+        assert_eq!(parse_time("7"), Some(7 * 60));
+        assert_eq!(parse_time("23:59"), Some(23 * 60 + 59));
+        for bad in ["", "24:00", "12:60", "ab", "1:2:3", "12345", "-1"] {
+            assert_eq!(parse_time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn form_roundtrip_and_validation() {
+        let qs = vec![queue(1, "Principal"), queue(2, "Noite")];
+        let f = form_of(&qs[1]);
+        let c = config_of(&f, &qs).unwrap();
+        assert_eq!(c.name, "Noite");
+        assert_eq!(c.schedule, qs[1].schedule);
+
+        let mut dup = new_form();
+        dup.name = " noite ".into();
+        assert!(config_of(&dup, &qs).unwrap_err().contains("já existe"));
+
+        let mut empty = new_form();
+        empty.name = "  ".into();
+        assert!(config_of(&empty, &qs).is_err());
+
+        let mut no_days = new_form();
+        no_days.name = "Fim de semana".into();
+        no_days.scheduled = true;
+        no_days.days = ModelRc::new(VecModel::from(vec![false; 7]));
+        assert!(config_of(&no_days, &qs).unwrap_err().contains("dia"));
+        no_days.scheduled = false;
+        assert!(
+            config_of(&no_days, &qs).is_ok(),
+            "sem horário, dias não importam"
+        );
+    }
+}

@@ -2,7 +2,9 @@
 //!
 //! Fluxo de um download:
 //! 1. `add` grava o pedido no SQLite com status `queued`.
-//! 2. O agendador inicia até `max_concurrent` downloads.
+//! 2. O agendador inicia downloads de cada fila, na ordem dela, até o limite
+//!    de simultâneos da fila, e só se a fila estiver "aberta" (sem
+//!    agendamento, dentro do horário dela ou com "Iniciar agora").
 //! 3. Na primeira execução o servidor é sondado; se aceitar `Range`, o
 //!    arquivo `.rusc-part` é **pré-alocado** no tamanho final e dividido em
 //!    segmentos, cada um baixado por uma conexão que grava direto na sua
@@ -16,7 +18,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, Settings, SettingsPatch,
+    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
+    QueueId, QueueInfo, Settings, SettingsPatch,
 };
 use std::collections::HashMap;
 use std::fs::File;
@@ -33,7 +36,7 @@ use crate::fileio;
 use crate::http;
 use crate::ratelimit::RateLimiter;
 use crate::segment::{self, Segment};
-use crate::store::{DownloadRow, NewDownload, ProbeUpdate, Store};
+use crate::store::{DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store};
 
 /// Máximo de conexões por download.
 pub const MAX_CONNECTIONS: u32 = 32;
@@ -45,6 +48,45 @@ const WRITE_BUF: usize = 128 * 1024;
 const TICK: Duration = Duration::from_secs(1);
 /// A cada quantos ticks fazer checkpoint (fsync + SQLite).
 const CHECKPOINT_EVERY: u32 = 3;
+/// Espera máxima do agendador entre duas conferências dos horários, mesmo sem
+/// início/fim à vista. Protege contra mudança do relógio do Windows (ajuste
+/// manual, horário de verão) e contra o PC voltar da suspensão.
+const SCHEDULE_MAX_SLEEP: Duration = Duration::from_secs(5 * 60);
+/// Folga ao acordar no início/fim de um horário: garante que o relógio já
+/// virou o minuto quando a conferência rodar.
+const SCHEDULE_MARGIN: Duration = Duration::from_millis(250);
+/// Limite de downloads simultâneos por fila.
+pub const MAX_PER_QUEUE: u32 = 20;
+/// Maior valor aceito para o limite total (todas as filas).
+pub const MAX_TOTAL: u32 = 100;
+/// Tamanho máximo do nome de uma fila (em caracteres).
+const MAX_QUEUE_NAME: usize = 40;
+
+/// Relógio local: (dia da semana com 0 = segunda, minutos desde a
+/// meia-noite, segundos dentro do minuto).
+pub type Clock = Arc<dyn Fn() -> (u8, u16, u8) + Send + Sync>;
+
+/// Hora local do sistema.
+fn local_clock() -> (u8, u16, u8) {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    (
+        now.weekday().num_days_from_monday() as u8,
+        (now.hour() * 60 + now.minute()) as u16,
+        now.second().min(59) as u8,
+    )
+}
+
+/// Estado do horário de uma fila, guardado entre as verificações.
+#[derive(Debug, Clone, Copy, Default)]
+struct Gate {
+    /// Resultado da última verificação do horário.
+    scheduled_open: bool,
+    /// "Iniciar agora": aberta até o horário mudar de estado.
+    forced: bool,
+    /// O horário da fila foi alterado: cancela o "Iniciar agora" na próxima verificação.
+    reset: bool,
+}
 
 /// Handle clonável para o motor.
 #[derive(Clone)]
@@ -63,9 +105,17 @@ struct Inner {
     /// Serializa a escolha de nomes: dois downloads com o mesmo nome
     /// sugerido não podem pegar o mesmo "arquivo (1).ext".
     naming: Mutex<()>,
+    gates: Mutex<HashMap<QueueId, Gate>>,
+    clock: Mutex<Clock>,
+    /// Encerra a tarefa que vigia os horários.
+    stop: CancellationToken,
+    /// Acorda a tarefa dos horários para recalcular quando dormir (fila
+    /// criada, alterada ou excluída).
+    reschedule: tokio::sync::Notify,
 }
 
 struct Active {
+    queue_id: QueueId,
     cancel: CancellationToken,
     live: Arc<Live>,
     handle: Option<JoinHandle<()>>,
@@ -94,6 +144,7 @@ impl Engine {
             max_concurrent: 3,
             default_connections: 8,
             speed_limit: 0,
+            max_total: 0,
         }
     }
 
@@ -110,6 +161,10 @@ impl Engine {
                 events,
                 shutting_down: AtomicBool::new(false),
                 naming: Mutex::new(()),
+                gates: Mutex::new(HashMap::new()),
+                clock: Mutex::new(Arc::new(local_clock)),
+                stop: CancellationToken::new(),
+                reschedule: tokio::sync::Notify::new(),
             }),
         })
     }
@@ -120,14 +175,183 @@ impl Engine {
         if n > 0 {
             info!("{n} download(s) interrompido(s) voltaram para a fila");
         }
+        self.inner.refresh_gates();
         self.inner.schedule();
+        let this = self.clone();
+        // Dorme até o próximo início ou fim de horário de alguma fila (no
+        // máximo `SCHEDULE_MAX_SLEEP`); acorda antes se uma fila mudar.
+        tokio::spawn(async move {
+            loop {
+                let wait = this.inner.until_next_boundary();
+                tokio::select! {
+                    _ = this.inner.stop.cancelled() => break,
+                    _ = this.inner.reschedule.notified() => {}
+                    _ = tokio::time::sleep(wait) => this.check_schedules().await,
+                }
+            }
+        });
         Ok(())
+    }
+
+    /// Troca o relógio usado pelo agendador (para testes).
+    #[doc(hidden)]
+    pub fn set_clock(&self, clock: Clock) {
+        *lock(&self.inner.clock) = clock;
+        self.inner.reschedule.notify_one();
+    }
+
+    /// Quanto o agendador vai dormir agora (para testes e diagnósticos).
+    #[doc(hidden)]
+    pub fn schedule_wait(&self) -> Duration {
+        self.inner.until_next_boundary()
+    }
+
+    /// Confere os horários das filas: abre as que entraram no horário e, nas
+    /// que saíram, devolve para a fila os downloads em andamento (eles
+    /// continuam de onde pararam no próximo horário). Roda sozinho no início e
+    /// no fim de cada horário.
+    pub async fn check_schedules(&self) {
+        let closed = self.inner.refresh_gates();
+        for q in closed {
+            self.inner.requeue_active_of(q).await;
+        }
+        self.inner.schedule();
+    }
+
+    pub fn queues(&self) -> Result<Vec<QueueInfo>> {
+        Ok(self
+            .inner
+            .store
+            .queues()?
+            .iter()
+            .map(|q| self.inner.queue_info(q))
+            .collect())
+    }
+
+    pub fn queue(&self, id: QueueId) -> Result<QueueInfo> {
+        let q = self.inner.queue_row(id)?;
+        Ok(self.inner.queue_info(&q))
+    }
+
+    pub async fn add_queue(&self, config: QueueConfig) -> Result<QueueInfo> {
+        let config = self.inner.validate_queue(None, config)?;
+        let id = self.inner.store.insert_queue(&config)?;
+        info!("fila {id} (\"{}\") criada", config.name);
+        self.after_queue_change(id).await
+    }
+
+    pub async fn update_queue(&self, id: QueueId, config: QueueConfig) -> Result<QueueInfo> {
+        let old = self.inner.queue_row(id)?;
+        let config = self.inner.validate_queue(Some(id), config)?;
+        self.inner.store.update_queue(id, &config)?;
+        if old.schedule != config.schedule {
+            // Horário novo: "Iniciar agora" deixa de valer.
+            if let Some(g) = lock(&self.inner.gates).get_mut(&id) {
+                g.reset = true;
+            }
+        }
+        if id == MAIN_QUEUE {
+            let settings = {
+                let mut s = lock(&self.inner.settings);
+                s.max_concurrent = config.max_concurrent;
+                s.clone()
+            };
+            let _ = self.inner.events.send(Event::SettingsChanged { settings });
+        }
+        self.after_queue_change(id).await
+    }
+
+    /// Recalcula o horário, avisa os clientes e reorganiza os downloads.
+    async fn after_queue_change(&self, id: QueueId) -> Result<QueueInfo> {
+        self.inner.reschedule.notify_one();
+        self.check_schedules().await;
+        let info = self.queue(id)?;
+        let _ = self.inner.events.send(Event::QueueChanged {
+            queue: info.clone(),
+        });
+        Ok(info)
+    }
+
+    /// Exclui a fila; os downloads dela vão para o fim da Principal.
+    pub async fn remove_queue(&self, id: QueueId) -> Result<()> {
+        self.inner.queue_row(id)?;
+        let moved = self.inner.store.delete_queue(id)?;
+        lock(&self.inner.gates).remove(&id);
+        {
+            let mut active = lock(&self.inner.active);
+            for d in &moved {
+                if let Some(a) = active.get_mut(d) {
+                    a.queue_id = MAIN_QUEUE;
+                }
+            }
+        }
+        let _ = self.inner.events.send(Event::QueueRemoved { id });
+        for d in moved {
+            self.inner.emit_update(d);
+        }
+        // A Principal pode estar fora do horário.
+        self.inner.reschedule.notify_one();
+        self.check_schedules().await;
+        Ok(())
+    }
+
+    /// Abre uma fila agendada fora do horário. Vale até o horário dela mudar
+    /// de estado (próximo início ou próximo fim).
+    pub fn start_queue_now(&self, id: QueueId) -> Result<QueueInfo> {
+        self.inner.queue_row(id)?;
+        self.inner.refresh_gates();
+        lock(&self.inner.gates).entry(id).or_default().forced = true;
+        self.inner.schedule();
+        let info = self.queue(id)?;
+        let _ = self.inner.events.send(Event::QueueChanged {
+            queue: info.clone(),
+        });
+        Ok(info)
+    }
+
+    /// Move o download para o fim de outra fila.
+    pub async fn move_to_queue(&self, id: DownloadId, queue_id: QueueId) -> Result<DownloadInfo> {
+        let row = self.inner.row(id)?;
+        self.inner.queue_row(queue_id)?;
+        if row.queue_id != queue_id {
+            self.inner.store.set_queue(id, queue_id)?;
+            let still_active = {
+                let mut active = lock(&self.inner.active);
+                match active.get_mut(&id) {
+                    Some(a) => {
+                        a.queue_id = queue_id;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            // Foi para uma fila fora do horário: espera lá.
+            if still_active && !self.inner.is_open(queue_id) {
+                self.inner.requeue(id).await;
+            }
+            self.inner.emit_update(id);
+            self.inner.schedule();
+        }
+        self.get(id)
+    }
+
+    /// Reordena o download dentro da fila dele.
+    pub fn reorder(&self, id: DownloadId, to: MoveTo) -> Result<DownloadInfo> {
+        self.inner.row(id)?;
+        for changed in self.inner.store.reorder(id, to)? {
+            if changed != id {
+                self.inner.emit_update(changed);
+            }
+        }
+        self.inner.emit_update(id);
+        self.get(id)
     }
 
     /// Para tudo salvando o progresso. Os downloads ativos ficam marcados
     /// como `downloading` e serão retomados na próxima inicialização.
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.stop.cancel();
         let actives: Vec<Active> = lock(&self.inner.active).drain().map(|(_, a)| a).collect();
         for a in &actives {
             a.cancel.cancel();
@@ -177,6 +401,8 @@ impl Engine {
         } else {
             DownloadStatus::Queued
         };
+        let queue_id = req.queue_id.unwrap_or(MAIN_QUEUE);
+        self.inner.queue_row(queue_id)?;
         let id = self.inner.store.insert(&NewDownload {
             url: url.to_string(),
             referrer: req.referrer.filter(|r| !r.is_empty()),
@@ -186,6 +412,7 @@ impl Engine {
             file_name,
             connections,
             status,
+            queue_id,
         })?;
         let info = self.get(id)?;
         let _ = self.inner.events.send(Event::DownloadAdded {
@@ -370,13 +597,16 @@ impl Engine {
                 s.download_dir = d;
             }
             if let Some(n) = patch.max_concurrent {
-                s.max_concurrent = n.clamp(1, 20);
+                s.max_concurrent = n.clamp(1, MAX_PER_QUEUE);
             }
             if let Some(n) = patch.default_connections {
                 s.default_connections = n.clamp(1, MAX_CONNECTIONS);
             }
             if let Some(l) = patch.speed_limit {
                 s.speed_limit = l;
+            }
+            if let Some(n) = patch.max_total {
+                s.max_total = n.min(MAX_TOTAL);
             }
             s.clone()
         };
@@ -385,6 +615,9 @@ impl Engine {
         let _ = self.inner.events.send(Event::SettingsChanged {
             settings: new.clone(),
         });
+        if let Ok(queue) = self.queue(MAIN_QUEUE) {
+            let _ = self.inner.events.send(Event::QueueChanged { queue });
+        }
         self.inner.schedule();
         Ok(new)
     }
@@ -451,42 +684,225 @@ impl Inner {
         }
     }
 
-    /// Inicia downloads da fila até o limite de simultâneos.
+    fn queue_row(&self, id: QueueId) -> Result<QueueRow> {
+        self.store
+            .queue(id)?
+            .ok_or_else(|| anyhow!("fila {id} não encontrada"))
+    }
+
+    fn now(&self) -> (u8, u16) {
+        let (day, minute, _) = self.now_precise();
+        (day, minute)
+    }
+
+    fn now_precise(&self) -> (u8, u16, u8) {
+        let clock = lock(&self.clock).clone();
+        clock()
+    }
+
+    /// Tempo até o próximo início ou fim de horário de alguma fila (mais uma
+    /// pequena folga), limitado a `SCHEDULE_MAX_SLEEP`.
+    fn until_next_boundary(&self) -> Duration {
+        let (_, minute, second) = self.now_precise();
+        let next = match self.store.queues() {
+            Ok(queues) => queues
+                .iter()
+                .filter_map(|q| q.schedule.minutes_to_next_boundary(minute))
+                .min(),
+            Err(e) => {
+                warn!("falha ao ler as filas: {e:#}");
+                None
+            }
+        };
+        let wait = next.map_or(SCHEDULE_MAX_SLEEP, |m| {
+            Duration::from_secs((u64::from(m) * 60).saturating_sub(u64::from(second)))
+        });
+        wait.min(SCHEDULE_MAX_SLEEP) + SCHEDULE_MARGIN
+    }
+
+    fn queue_info(&self, q: &QueueRow) -> QueueInfo {
+        let (day, minute) = self.now();
+        let forced = lock(&self.gates).get(&q.id).is_some_and(|g| g.forced);
+        QueueInfo {
+            id: q.id,
+            name: q.name.clone(),
+            max_concurrent: q.max_concurrent,
+            schedule: q.schedule,
+            open: forced || q.schedule.is_open(day, minute),
+            forced,
+        }
+    }
+
+    fn is_open(&self, id: QueueId) -> bool {
+        match self.store.queue(id) {
+            Ok(Some(q)) => self.queue_info(&q).open,
+            Ok(None) => false,
+            Err(e) => {
+                warn!("falha ao ler a fila {id}: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// Nome sem espaços nas pontas, único e não vazio; limites ajustados.
+    fn validate_queue(&self, id: Option<QueueId>, mut c: QueueConfig) -> Result<QueueConfig> {
+        c.name = c.name.trim().chars().take(MAX_QUEUE_NAME).collect();
+        if c.name.is_empty() {
+            bail!("dê um nome para a fila");
+        }
+        let dup = self
+            .store
+            .queues()?
+            .iter()
+            .any(|q| Some(q.id) != id && q.name.to_lowercase() == c.name.to_lowercase());
+        if dup {
+            bail!("já existe uma fila chamada \"{}\"", c.name);
+        }
+        c.max_concurrent = c.max_concurrent.clamp(1, MAX_PER_QUEUE);
+        c.schedule = c.schedule.normalized();
+        Ok(c)
+    }
+
+    /// Recalcula o horário de cada fila. Quando o horário muda de estado,
+    /// "Iniciar agora" deixa de valer. Avisa os clientes das filas que
+    /// abriram ou fecharam e devolve as que fecharam.
+    fn refresh_gates(&self) -> Vec<QueueId> {
+        let queues = match self.store.queues() {
+            Ok(q) => q,
+            Err(e) => {
+                warn!("falha ao ler as filas: {e:#}");
+                return Vec::new();
+            }
+        };
+        let (day, minute) = self.now();
+        let mut changed = Vec::new();
+        let mut closed = Vec::new();
+        {
+            let mut gates = lock(&self.gates);
+            gates.retain(|id, _| queues.iter().any(|q| q.id == *id));
+            for q in &queues {
+                let scheduled_open = q.schedule.is_open(day, minute);
+                let gate = gates.entry(q.id).or_insert(Gate {
+                    scheduled_open,
+                    ..Gate::default()
+                });
+                let was_open = gate.scheduled_open || gate.forced;
+                if gate.scheduled_open != scheduled_open || gate.reset {
+                    gate.scheduled_open = scheduled_open;
+                    gate.forced = false;
+                    gate.reset = false;
+                }
+                let open = gate.scheduled_open || gate.forced;
+                if open != was_open {
+                    changed.push(q);
+                    if !open {
+                        closed.push(q.id);
+                    }
+                }
+            }
+        }
+        for q in changed {
+            let info = self.queue_info(q);
+            info!(
+                "fila \"{}\" {} pelo horário",
+                info.name,
+                if info.open { "aberta" } else { "fechada" }
+            );
+            let _ = self.events.send(Event::QueueChanged { queue: info });
+        }
+        closed
+    }
+
+    /// Fora do horário: devolve para a fila os downloads ativos dela.
+    async fn requeue_active_of(self: &Arc<Self>, queue_id: QueueId) {
+        let ids: Vec<DownloadId> = lock(&self.active)
+            .iter()
+            .filter(|(_, a)| a.queue_id == queue_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.requeue(id).await;
+        }
+    }
+
+    /// Para um download ativo e o deixa aguardando (não pausado).
+    async fn requeue(self: &Arc<Self>, id: DownloadId) {
+        if let Err(e) = self.store.set_status(id, DownloadStatus::Queued, None) {
+            warn!("falha ao devolver {id} para a fila: {e:#}");
+            return;
+        }
+        self.stop_active(id).await;
+        self.emit_update(id);
+    }
+
+    /// Inicia downloads de cada fila aberta, na ordem, até o limite dela e
+    /// até o limite total (todas as filas). A ordem da lista decide quem
+    /// entra primeiro quando o limite total aperta.
     fn schedule(self: &Arc<Self>) {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
-        let max = lock(&self.settings).max_concurrent.max(1) as usize;
+        let (queues, queued) = match (self.store.queues(), self.store.queued()) {
+            (Ok(q), Ok(d)) => (q, d),
+            (Err(e), _) | (_, Err(e)) => {
+                warn!("falha ao ler a fila: {e:#}");
+                return;
+            }
+        };
+        if queued.is_empty() {
+            return;
+        }
+        // (limite, aberta) por fila. Lido antes de travar `active`.
+        let limits: HashMap<QueueId, (usize, bool)> = queues
+            .iter()
+            .map(|q| {
+                let info = self.queue_info(q);
+                (q.id, (q.max_concurrent.max(1) as usize, info.open))
+            })
+            .collect();
+        let max_total = match lock(&self.settings).max_total {
+            0 => usize::MAX,
+            n => n as usize,
+        };
         let mut started = Vec::new();
         {
             let mut active = lock(&self.active);
-            if active.len() >= max {
-                return;
+            let mut running: HashMap<QueueId, usize> = HashMap::new();
+            for a in active.values() {
+                *running.entry(a.queue_id).or_default() += 1;
             }
-            let queued = match self.store.queued_ids() {
-                Ok(q) => q,
-                Err(e) => {
-                    warn!("falha ao ler a fila: {e:#}");
-                    return;
-                }
-            };
-            for id in queued {
-                if active.len() >= max {
+            for (id, queue_id) in queued {
+                if active.len() >= max_total {
                     break;
                 }
                 if active.contains_key(&id) {
+                    continue;
+                }
+                // Fila inexistente (não deveria acontecer): vale a Principal.
+                let queue_id = if limits.contains_key(&queue_id) {
+                    queue_id
+                } else {
+                    MAIN_QUEUE
+                };
+                let Some(&(limit, open)) = limits.get(&queue_id) else {
+                    continue;
+                };
+                let n = running.entry(queue_id).or_default();
+                if !open || *n >= limit {
                     continue;
                 }
                 if let Err(e) = self.store.set_status(id, DownloadStatus::Downloading, None) {
                     warn!("falha ao iniciar download {id}: {e:#}");
                     continue;
                 }
+                *n += 1;
                 let cancel = CancellationToken::new();
                 let live = Arc::new(Live::default());
                 let handle = tokio::spawn(run(self.clone(), id, cancel.clone(), live.clone()));
                 active.insert(
                     id,
                     Active {
+                        queue_id,
                         cancel,
                         live,
                         handle: Some(handle),

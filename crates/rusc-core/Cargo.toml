@@ -30,6 +30,7 @@ reqwest.workspace = true
 rusqlite.workspace = true
 percent-encoding.workspace = true
 dirs.workspace = true
+chrono.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

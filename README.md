@@ -20,7 +20,8 @@ Leve no uso de memória, com interface simples e direta.
 | Retomada (pausa, queda de rede, fechamento do programa) | ✅ |
 | Gravação direta em arquivo pré-alocado, sem "montar" partes no final | ✅ |
 | Estado à prova de crash (SQLite em modo WAL) | ✅ |
-| Fila simples (N downloads simultâneos) | ✅ |
+| Várias filas, cada uma com seu limite de downloads simultâneos (e um limite total opcional); mover entre filas e reordenar | ✅ |
+| Agendador por fila (horário de início e fim, dias da semana, "Iniciar agora") | ✅ |
 | Limite global de velocidade | ✅ |
 | "Atualizar link" para retomar links expirados | ✅ |
 | Mark-of-the-Web nos arquivos baixados | ✅ |
@@ -32,7 +33,8 @@ Leve no uso de memória, com interface simples e direta.
 
 - Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
 - Vídeos via `yt-dlp` (binário externo)
-- Agendador e monitor da área de transferência
+- Monitor da área de transferência
+- Ação ao terminar uma fila (desligar ou suspender o PC)
 - Scan opcional com o Microsoft Defender
 - Plugins isolados (Lua/WASM)
 - Instalação via winget, Scoop e GitHub Releases, com builds reproduzíveis
@@ -58,7 +60,7 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão em `ext
 | Crate | Papel |
 |---|---|
 | `crates/rusc-ipc` | Protocolo: tipos das mensagens, enquadramento e transporte (named pipe). |
-| `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, fila, limite de velocidade e estado em SQLite. |
+| `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, filas e agendador, limite de velocidade e estado em SQLite. |
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge e Brave (JavaScript puro, sem build). |
@@ -78,6 +80,29 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão em `ext
 O HTTP/2 está desativado de propósito: nele todas as "conexões" seriam multiplexadas numa
 só conexão TCP, anulando o ganho do multi-conexão.
 
+### Filas e agendador
+
+- Sempre existe a fila **Principal** (não pode ser excluída). Você pode criar outras, cada uma com
+  o seu limite de downloads ao mesmo tempo (1 a 20).
+- Dentro de cada fila os downloads começam na ordem da lista; a ordem e a fila de cada download
+  podem ser trocadas a qualquer momento.
+- Uma fila pode ter **horário**: início, fim e dias da semana (hora local do Windows). Fora do
+  horário ela não inicia downloads; quando o horário acaba, os que estavam baixando voltam a
+  aguardar (com o progresso salvo) e continuam no próximo horário.
+  - Fim antes do início atravessa a meia-noite (ex.: 23:00–06:00; o dia marcado é o do início).
+  - Início igual ao fim = 24 horas a partir do início.
+- **Iniciar agora** abre uma fila agendada fora do horário; vale até o próximo início ou fim do horário.
+- O núcleo dorme até o próximo início ou fim de horário e acorda exatamente nele (sem
+  ficar verificando de tempos em tempos); editar uma fila recalcula na hora. Por segurança
+  (mudança do relógio, PC voltando da suspensão) ele confere de novo no máximo a cada 5 minutos. Filas, ordem e horários ficam no SQLite
+  (schema v3; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
+  já estava configurado).
+- **Limite total** (opcional): máximo de downloads ao mesmo tempo somando todas as filas
+  (`max_total` nas configurações; `0` = sem limite, o padrão). Vale junto com o limite de cada
+  fila; quando ele aperta, entra primeiro quem está mais acima na lista. Baixar o limite não
+  interrompe quem já está baixando, só segura os próximos.
+- `max_concurrent` das configurações continua existindo e é o limite da fila Principal.
+
 ### Protocolo IPC
 
 Cada mensagem é um JSON UTF-8 precedido de um `u32` little-endian com o tamanho
@@ -91,6 +116,10 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
                                       "user_agent": "Mozilla/5.0 ...", "file_name": "x.zip"}}
 {"id": 2, "method": "pause", "params": {"id": 7}}
 {"id": 3, "method": "list"}
+{"id": 5, "method": "add_queue", "params": {"name": "Noite", "max_concurrent": 2,
+  "schedule": {"enabled": true, "start": 60, "stop": 420, "days": 31}}}   // 01:00–07:00, seg a sex
+{"id": 6, "method": "move_to_queue", "params": {"id": 7, "queue_id": 2}}
+{"id": 7, "method": "reorder", "params": {"id": 7, "to": "top"}}          // top, up, down, bottom
 
 // núcleo → cliente
 {"kind": "response", "id": 2, "data": {"download": { ... }}}
@@ -98,8 +127,11 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 {"kind": "event", "event": {"type": "download_updated", "download": { ... }}}
 ```
 
-Métodos: `hello`, `add`, `list`, `pause`, `resume`, `remove`, `refresh_url`,
-`get_settings`, `set_settings`, `show_window`, `shutdown`. Os tipos completos estão em
+Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
+`refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
+`remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `show_window`, `shutdown`.
+Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
+Horários em minutos desde a meia-noite; `days` usa um bit por dia (bit 0 = segunda ... bit 6 = domingo). Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](crates/rusc-ipc/src/protocol.rs).
 Pelo `rusc-host` (ou seja, vindo do navegador) só passam `hello`, `add` e `show_window`.
 
@@ -152,6 +184,21 @@ arquivo selecionado). A lista fica alinhada: nome e barra de progresso ocupam a 
 largura em todas as linhas (nome comprido é cortado com reticências; passe o mouse para ver
 o nome inteiro) e os botões têm largura fixa, sempre encostados à direita. Erros aparecem
 no rodapé e somem quando a próxima ação dá certo ou após alguns segundos. Fechar a janela não interrompe os downloads.
+
+Filas na janela:
+
+- O seletor acima da lista mostra **Todas as filas** ou só uma fila. Links adicionados vão para a
+  fila selecionada (em "Todas", para a Principal). Ao lado aparece o resumo da fila
+  (limite, horário e se está aguardando o horário).
+- **Nova fila** e **Editar fila** abrem um painel com nome, quantos downloads ao mesmo tempo,
+  "Só baixar no horário" (início e fim digitados em qualquer minuto: `01:30`, `1:30`, `1h30`
+  ou `0130`) e os dias da semana.
+  No mesmo painel fica **Excluir fila** (os downloads dela vão para a Principal).
+- **Iniciar agora** aparece quando a fila selecionada está aguardando o horário.
+- No rodapé: **Velocidade máx. KiB/s** e **Máx. simultâneos (todas as filas)**, ambos com
+  `0` = sem limite, aplicados juntos pelo botão **Aplicar**.
+- Clique com o **botão direito** num download para **Mover para o topo**, **Subir**, **Descer**,
+  **Mover para o fim** ou **Mover para a fila** ▸ (outra fila).
 
 ## Extensão do navegador (Chrome, Edge e Brave)
 

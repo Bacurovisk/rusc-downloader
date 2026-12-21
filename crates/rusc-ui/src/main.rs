@@ -9,14 +9,16 @@
 slint::include_modules!();
 
 mod format;
+mod queues;
 
+use queues::View;
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, PROTOCOL_VERSION, Request,
-    RequestEnvelope, ResponseData, ServerMessage, Settings, SettingsPatch, read_message, transport,
-    write_message,
+    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MoveTo, PROTOCOL_VERSION,
+    QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ServerMessage, Settings,
+    SettingsPatch, read_message, transport, write_message,
 };
-use slint::{Model, ModelRc, VecModel, Weak};
-use std::rc::Rc;
+use slint::{ModelRc, Weak};
+use std::cell::RefCell;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -26,14 +28,27 @@ enum UiUpdate {
     Upsert(DownloadInfo),
     Remove(DownloadId),
     Settings(Settings),
+    Queues(Vec<QueueInfo>),
+    QueueUpsert(QueueInfo),
+    QueueRemoved(QueueId),
     Status(String),
     /// Trazer a janela para a frente (pedido do ícone na bandeja).
     Show,
 }
 
+thread_local! {
+    /// Estado da lista (só na thread da interface).
+    static VIEW: RefCell<View> = RefCell::new(View::default());
+}
+
 fn main() -> anyhow::Result<()> {
     let window = MainWindow::new()?;
-    window.set_downloads(ModelRc::from(Rc::new(VecModel::<DownloadItem>::default())));
+    VIEW.with_borrow(|v| {
+        window.set_downloads(ModelRc::from(v.model.clone()));
+        window.set_queues(ModelRc::from(v.queue_items.clone()));
+        window.set_queue_choices(ModelRc::from(v.queue_choices.clone()));
+    });
+    VIEW.with_borrow(|v| v.refresh_queue_bar(&window));
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Request>();
 
@@ -45,8 +60,10 @@ fn main() -> anyhow::Result<()> {
             if url.is_empty() {
                 return;
             }
+            let queue_id = VIEW.with_borrow(|v| v.filter);
             let _ = tx.send(Request::Add(AddDownload {
                 url,
+                queue_id,
                 ..Default::default()
             }));
             if let Some(w) = weak.upgrade() {
@@ -94,9 +111,10 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let tx = cmd_tx.clone();
-        window.on_apply_speed_limit(move |kib| {
+        window.on_apply_limits(move |kib, total| {
             let _ = tx.send(Request::SetSettings(SettingsPatch {
                 speed_limit: Some(u64::try_from(kib).unwrap_or(0) * 1024),
+                max_total: Some(u32::try_from(total).unwrap_or(0)),
                 ..Default::default()
             }));
         });
@@ -115,6 +133,93 @@ fn main() -> anyhow::Result<()> {
             if let Err(e) = open_folder(path.as_str()) {
                 show_error(&weak, format!("Erro ao abrir a pasta: {e}"));
             }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_queue_selected(move |index| {
+            let Some(w) = weak.upgrade() else { return };
+            VIEW.with_borrow_mut(|v| v.select(&w, usize::try_from(index).unwrap_or(0)));
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_new_queue(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_form(queues::new_form());
+            w.set_editing_queue(true);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_edit_queue(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if let Some(q) = VIEW.with_borrow(|v| v.selected_queue().cloned()) {
+                w.set_form(queues::form_of(&q));
+                w.set_editing_queue(true);
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_save_queue(move |form| {
+            let Some(w) = weak.upgrade() else { return };
+            let config = match VIEW.with_borrow(|v| queues::config_of(&form, &v.queues)) {
+                Ok(c) => c,
+                Err(e) => {
+                    set_status(&w, format!("Erro: {e}"));
+                    return;
+                }
+            };
+            let id = QueueId::from(form.id);
+            let request = if id == 0 {
+                VIEW.with_borrow_mut(|v| v.select_new_queue = true);
+                Request::AddQueue(config)
+            } else {
+                Request::UpdateQueue { id, config }
+            };
+            let _ = tx.send(request);
+            w.set_editing_queue(false);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_delete_queue(move |id| {
+            let _ = tx.send(Request::RemoveQueue { id: id.into() });
+            if let Some(w) = weak.upgrade() {
+                w.set_editing_queue(false);
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_start_queue_now(move || {
+            if let Some(id) = VIEW.with_borrow(|v| v.filter) {
+                let _ = tx.send(Request::StartQueueNow { id });
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_move_to_queue(move |id, queue_id| {
+            let _ = tx.send(Request::MoveToQueue {
+                id: id.into(),
+                queue_id: queue_id.into(),
+            });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_reorder(move |id, to| {
+            let to = match to {
+                0 => MoveTo::Top,
+                1 => MoveTo::Up,
+                2 => MoveTo::Down,
+                _ => MoveTo::Bottom,
+            };
+            let _ = tx.send(Request::Reorder { id: id.into(), to });
         });
     }
     drop(cmd_tx);
@@ -137,26 +242,16 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         let Some(w) = weak.upgrade() else { return };
-        let model = w.get_downloads();
-        let Some(rows) = model.as_any().downcast_ref::<VecModel<DownloadItem>>() else {
-            return;
-        };
-        let position = |id: DownloadId| rows.iter().position(|r| i64::from(r.id) == id);
         match update {
-            UiUpdate::Replace(list) => {
-                rows.set_vec(list.iter().map(to_item).collect::<Vec<_>>());
-            }
-            UiUpdate::Upsert(info) => match position(info.id) {
-                Some(i) => rows.set_row_data(i, to_item(&info)),
-                None => rows.push(to_item(&info)),
-            },
-            UiUpdate::Remove(id) => {
-                if let Some(i) = position(id) {
-                    rows.remove(i);
-                }
-            }
+            UiUpdate::Replace(list) => VIEW.with_borrow_mut(|v| v.replace(list)),
+            UiUpdate::Upsert(info) => VIEW.with_borrow_mut(|v| v.upsert(info)),
+            UiUpdate::Remove(id) => VIEW.with_borrow_mut(|v| v.remove(id)),
+            UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| v.set_queues(&w, list)),
+            UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| v.upsert_queue(&w, q)),
+            UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| v.remove_queue(&w, id)),
             UiUpdate::Settings(s) => {
                 w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
+                w.set_max_total(i32::try_from(s.max_total).unwrap_or(0));
             }
             UiUpdate::Status(text) => set_status(&w, text),
             UiUpdate::Show => bring_to_front(&w),
@@ -175,7 +270,12 @@ fn bring_to_front(w: &MainWindow) {
     });
 }
 
-fn to_item(d: &DownloadInfo) -> DownloadItem {
+/// Linha da lista. `queue_name` é acrescentado aos detalhes (na visão "Todas as filas").
+fn to_item(d: &DownloadInfo, queue_name: Option<&str>) -> DownloadItem {
+    let mut detail = format::detail(d);
+    if let Some(q) = queue_name {
+        detail = format!("{q} · {detail}");
+    }
     DownloadItem {
         id: i32::try_from(d.id).unwrap_or(i32::MAX),
         name: if d.file_name.is_empty() {
@@ -183,7 +283,8 @@ fn to_item(d: &DownloadInfo) -> DownloadItem {
         } else {
             d.file_name.clone().into()
         },
-        detail: format::detail(d).into(),
+        detail: detail.into(),
+        queue_id: i32::try_from(d.queue_id).unwrap_or(1),
         progress: match d.total_size {
             Some(t) if t > 0 => (d.downloaded as f64 / t as f64) as f32,
             _ => 0.0,
@@ -320,6 +421,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
                 client: "rusc-ui".into(),
                 protocol: PROTOCOL_VERSION,
             },
+            Request::ListQueues,
             Request::List,
             Request::GetSettings,
         ];
@@ -379,6 +481,8 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Downloads(list) => apply(weak, UiUpdate::Replace(list)),
                 ResponseData::Download(info) => apply(weak, UiUpdate::Upsert(info)),
                 ResponseData::Settings(s) => apply(weak, UiUpdate::Settings(s)),
+                ResponseData::Queues(list) => apply(weak, UiUpdate::Queues(list)),
+                ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
                 ResponseData::Hello { .. } | ResponseData::Ok => {}
             }
         }
@@ -389,6 +493,8 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             }
             Event::DownloadRemoved { id } => apply(weak, UiUpdate::Remove(id)),
             Event::SettingsChanged { settings } => apply(weak, UiUpdate::Settings(settings)),
+            Event::QueueChanged { queue } => apply(weak, UiUpdate::QueueUpsert(queue)),
+            Event::QueueRemoved { id } => apply(weak, UiUpdate::QueueRemoved(id)),
             Event::ShowWindow => apply(weak, UiUpdate::Show),
             // Usuário escolheu "Sair" na bandeja: fecha a janela também, senão
             // ela iniciaria o núcleo de novo ao perder a conexão.

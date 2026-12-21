@@ -24,6 +24,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 rusqlite = { version = "0.44", features = ["bundled"] }
 percent-encoding = "2"
 dirs = "7"
+# Hora local para o agendador das filas.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 slint = "1.19"

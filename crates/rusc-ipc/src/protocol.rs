@@ -8,6 +8,16 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Identificador de um download (chave primária no SQLite).
 pub type DownloadId = i64;
 
+/// Identificador de uma fila.
+pub type QueueId = i64;
+
+/// A fila "Principal": sempre existe e não pode ser excluída.
+pub const MAIN_QUEUE: QueueId = 1;
+
+fn main_queue() -> QueueId {
+    MAIN_QUEUE
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadStatus {
@@ -69,6 +79,12 @@ pub struct DownloadInfo {
     pub error: Option<String>,
     /// Segundos desde a época Unix.
     pub created_at: i64,
+    /// Fila a que o download pertence.
+    #[serde(default = "main_queue")]
+    pub queue_id: QueueId,
+    /// Ordem na lista (menor = antes). Dentro de uma fila, define quem começa primeiro.
+    #[serde(default)]
+    pub position: i64,
 }
 
 /// Pedido para adicionar um download.
@@ -97,18 +113,145 @@ pub struct AddDownload {
     /// Adiciona pausado, sem entrar na fila.
     #[serde(default)]
     pub start_paused: bool,
+    /// Fila de destino. `None` usa a fila Principal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<QueueId>,
+}
+
+/// Dias da semana em bits: bit 0 = segunda ... bit 6 = domingo.
+pub mod days {
+    pub const MONDAY: u8 = 1 << 0;
+    pub const TUESDAY: u8 = 1 << 1;
+    pub const WEDNESDAY: u8 = 1 << 2;
+    pub const THURSDAY: u8 = 1 << 3;
+    pub const FRIDAY: u8 = 1 << 4;
+    pub const SATURDAY: u8 = 1 << 5;
+    pub const SUNDAY: u8 = 1 << 6;
+    pub const WEEKDAYS: u8 = 0b001_1111;
+    pub const ALL: u8 = 0b111_1111;
+}
+
+/// Agendamento de uma fila: ela só inicia downloads dentro da janela de horário.
+///
+/// Horários em minutos desde a meia-noite (hora local). Se `stop` for menor que
+/// `start`, a janela atravessa a meia-noite (ex.: 23:00–06:00; o dia marcado é o
+/// do início). Se `stop == start`, a janela dura 24 horas a partir do início.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub enabled: bool,
+    pub start: u16,
+    pub stop: u16,
+    /// Dias em que a janela começa (ver [`days`]).
+    pub days: u8,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: 2 * 60,
+            stop: 6 * 60,
+            days: days::ALL,
+        }
+    }
+}
+
+/// Minutos num dia.
+pub const MINUTES_PER_DAY: u16 = 24 * 60;
+
+impl Schedule {
+    /// A fila pode rodar no dia `weekday` (0 = segunda) às `minute` (desde a meia-noite)?
+    /// Sem agendamento, sempre pode.
+    pub fn is_open(&self, weekday: u8, minute: u16) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        let day = |d: u8| self.days & (1 << (d % 7)) != 0;
+        let yesterday = (weekday + 6) % 7;
+        let (start, stop) = (self.start, self.stop);
+        if start < stop {
+            day(weekday) && (start..stop).contains(&minute)
+        } else {
+            // Atravessa a meia-noite (ou 24 h quando start == stop).
+            (day(weekday) && minute >= start) || (day(yesterday) && minute < stop)
+        }
+    }
+
+    /// Minutos inteiros (1 a 1440) de `minute` até o próximo horário de início
+    /// ou de fim, seja qual for o dia. `None` sem agendamento.
+    pub fn minutes_to_next_boundary(&self, minute: u16) -> Option<u16> {
+        if !self.enabled {
+            return None;
+        }
+        let until = |t: u16| {
+            let d = (t % MINUTES_PER_DAY + MINUTES_PER_DAY - minute % MINUTES_PER_DAY)
+                % MINUTES_PER_DAY;
+            if d == 0 { MINUTES_PER_DAY } else { d }
+        };
+        Some(until(self.start).min(until(self.stop)))
+    }
+
+    /// Valores dentro dos limites (horários < 24h, só 7 bits de dias).
+    pub fn normalized(self) -> Self {
+        Self {
+            enabled: self.enabled,
+            start: self.start.min(MINUTES_PER_DAY - 1),
+            stop: self.stop.min(MINUTES_PER_DAY - 1),
+            days: self.days & days::ALL,
+        }
+    }
+}
+
+/// Configuração de uma fila (para criar ou alterar).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueConfig {
+    pub name: String,
+    /// Downloads desta fila ativos ao mesmo tempo.
+    pub max_concurrent: u32,
+    #[serde(default)]
+    pub schedule: Schedule,
+}
+
+/// Estado de uma fila como visto pelos clientes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueInfo {
+    pub id: QueueId,
+    pub name: String,
+    pub max_concurrent: u32,
+    pub schedule: Schedule,
+    /// Pode iniciar downloads agora (sem agendamento, dentro do horário ou
+    /// "Iniciar agora").
+    pub open: bool,
+    /// Aberta fora do horário por "Iniciar agora" (vale até o próximo início
+    /// ou fim de horário).
+    pub forced: bool,
+}
+
+/// Para onde mover um download dentro da própria fila.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveTo {
+    Top,
+    Up,
+    Down,
+    Bottom,
 }
 
 /// Configurações globais do núcleo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub download_dir: String,
-    /// Downloads ativos ao mesmo tempo (fila simples).
+    /// Downloads ativos ao mesmo tempo **na fila Principal** (cada fila tem o
+    /// seu limite; este campo é um atalho para o da Principal).
     pub max_concurrent: u32,
     /// Conexões por download quando o pedido não especifica.
     pub default_connections: u32,
     /// Limite global de velocidade em bytes/s. `0` = sem limite.
     pub speed_limit: u64,
+    /// Máximo de downloads ao mesmo tempo somando todas as filas (vale junto
+    /// com o limite de cada fila). `0` = sem limite.
+    #[serde(default)]
+    pub max_total: u32,
 }
 
 /// Alteração parcial das configurações: só os campos presentes mudam.
@@ -122,6 +265,8 @@ pub struct SettingsPatch {
     pub default_connections: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total: Option<u32>,
 }
 
 /// Pedido de um cliente. Formato JSON:
@@ -156,6 +301,30 @@ pub enum Request {
     },
     GetSettings,
     SetSettings(SettingsPatch),
+    ListQueues,
+    AddQueue(QueueConfig),
+    UpdateQueue {
+        id: QueueId,
+        config: QueueConfig,
+    },
+    /// Exclui a fila; os downloads dela vão para a Principal.
+    RemoveQueue {
+        id: QueueId,
+    },
+    /// Abre uma fila agendada fora do horário (até o próximo início ou fim).
+    StartQueueNow {
+        id: QueueId,
+    },
+    /// Move o download para outra fila (entra no fim dela).
+    MoveToQueue {
+        id: DownloadId,
+        queue_id: QueueId,
+    },
+    /// Reordena o download dentro da fila dele.
+    Reorder {
+        id: DownloadId,
+        to: MoveTo,
+    },
     /// Mostra a janela (abre `rusc-ui` se nenhuma estiver conectada).
     ShowWindow,
     /// Encerra o núcleo (salvando o progresso).
@@ -181,6 +350,8 @@ pub enum ResponseData {
     Download(DownloadInfo),
     Downloads(Vec<DownloadInfo>),
     Settings(Settings),
+    Queue(QueueInfo),
+    Queues(Vec<QueueInfo>),
     Ok,
 }
 
@@ -199,6 +370,13 @@ pub enum Event {
     },
     SettingsChanged {
         settings: Settings,
+    },
+    /// Fila criada ou alterada (inclusive quando abre/fecha pelo horário).
+    QueueChanged {
+        queue: QueueInfo,
+    },
+    QueueRemoved {
+        id: QueueId,
     },
     /// Pede para a janela aparecer na frente (ex.: clique duplo no ícone da bandeja).
     ShowWindow,
@@ -312,6 +490,99 @@ mod tests {
             let back: ServerMessage = serde_json::from_str(&json).unwrap();
             assert_eq!(back, m, "{json}");
         }
+    }
+
+    #[test]
+    fn old_download_info_defaults_to_main_queue() {
+        let json = r#"{"id":1,"url":"u","file_name":"","dir":"d","total_size":null,"downloaded":0,
+            "status":"queued","speed":0,"connections":4,"resumable":false,"error":null,"created_at":0}"#;
+        let d: DownloadInfo = serde_json::from_str(json).unwrap();
+        assert_eq!(d.queue_id, MAIN_QUEUE);
+        assert_eq!(d.position, 0);
+    }
+
+    #[test]
+    fn queue_requests_json() {
+        let env: RequestEnvelope = serde_json::from_str(
+            r#"{"id":1,"method":"add_queue","params":{"name":"Noite","max_concurrent":2,
+                "schedule":{"enabled":true,"start":60,"stop":420,"days":31}}}"#,
+        )
+        .unwrap();
+        let Request::AddQueue(c) = env.request else {
+            panic!("esperava add_queue");
+        };
+        assert_eq!(c.schedule.days, days::WEEKDAYS);
+        let env: RequestEnvelope =
+            serde_json::from_str(r#"{"id":2,"method":"reorder","params":{"id":5,"to":"top"}}"#)
+                .unwrap();
+        assert_eq!(
+            env.request,
+            Request::Reorder {
+                id: 5,
+                to: MoveTo::Top
+            }
+        );
+        // Agendamento é opcional ao criar.
+        let c: QueueConfig = serde_json::from_str(r#"{"name":"x","max_concurrent":1}"#).unwrap();
+        assert!(!c.schedule.enabled);
+    }
+
+    #[test]
+    fn schedule_windows() {
+        let off = Schedule::default();
+        assert!(off.is_open(0, 0));
+        // Dias úteis, 01:00–07:00.
+        let s = Schedule {
+            enabled: true,
+            start: 60,
+            stop: 420,
+            days: days::WEEKDAYS,
+        };
+        assert!(!s.is_open(0, 59));
+        assert!(s.is_open(0, 60));
+        assert!(s.is_open(4, 419));
+        assert!(!s.is_open(4, 420));
+        assert!(!s.is_open(5, 120), "sábado fora");
+        // Sexta 23:00 → sábado 06:00.
+        let n = Schedule {
+            enabled: true,
+            start: 23 * 60,
+            stop: 6 * 60,
+            days: days::FRIDAY,
+        };
+        assert!(n.is_open(4, 23 * 60 + 30));
+        assert!(n.is_open(5, 5 * 60));
+        assert!(!n.is_open(5, 6 * 60));
+        assert!(!n.is_open(5, 23 * 60 + 30), "sábado não está marcado");
+        assert!(!n.is_open(3, 23 * 60 + 30));
+        // start == stop: 24 h a partir do início.
+        let d = Schedule {
+            enabled: true,
+            start: 8 * 60,
+            stop: 8 * 60,
+            days: days::SUNDAY,
+        };
+        assert!(d.is_open(6, 8 * 60));
+        assert!(d.is_open(0, 7 * 60 + 59));
+        assert!(!d.is_open(0, 8 * 60));
+        assert!(!d.is_open(6, 7 * 60));
+        // Próximo início/fim: 01:00 e 07:00.
+        assert_eq!(s.minutes_to_next_boundary(0), Some(60));
+        assert_eq!(
+            s.minutes_to_next_boundary(60),
+            Some(360),
+            "já começou: falta o fim"
+        );
+        assert_eq!(
+            s.minutes_to_next_boundary(7 * 60),
+            Some(18 * 60),
+            "amanhã 01:00"
+        );
+        assert_eq!(d.minutes_to_next_boundary(8 * 60), Some(MINUTES_PER_DAY));
+        assert_eq!(off.minutes_to_next_boundary(0), None);
+        // Nenhum dia marcado: nunca abre.
+        let none = Schedule { days: 0, ..s };
+        assert!(!none.is_open(0, 120));
     }
 
     #[test]

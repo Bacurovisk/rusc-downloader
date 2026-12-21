@@ -5,14 +5,17 @@
 //! processo cair, no máximo baixamos de novo alguns segundos de dados.
 
 use anyhow::{Context, Result};
-use rusc_ipc::{DownloadId, DownloadInfo, DownloadStatus, Settings};
+use rusc_ipc::{
+    DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, Schedule,
+    Settings,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::segment::Segment;
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE downloads (
@@ -52,6 +55,37 @@ ALTER TABLE downloads ADD COLUMN cookies TEXT;
 ALTER TABLE downloads ADD COLUMN user_agent TEXT;
 "#;
 
+/// v3: várias filas (com limite e agendamento próprios) e ordem dos downloads.
+/// Sem `REFERENCES` em `queue_id`: o SQLite não deixa adicionar coluna com
+/// chave estrangeira e valor padrão; quem exclui uma fila move os downloads antes.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE queues (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    name           TEXT    NOT NULL,
+    max_concurrent INTEGER NOT NULL,
+    sched_enabled  INTEGER NOT NULL DEFAULT 0,
+    sched_start    INTEGER NOT NULL DEFAULT 120,
+    sched_stop     INTEGER NOT NULL DEFAULT 360,
+    sched_days     INTEGER NOT NULL DEFAULT 127
+);
+INSERT INTO queues (id, name, max_concurrent)
+VALUES (1, 'Principal',
+        COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_concurrent'), 3));
+ALTER TABLE downloads ADD COLUMN queue_id INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE downloads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+UPDATE downloads SET position = id;
+CREATE INDEX downloads_queue ON downloads (status, queue_id, position);
+"#;
+
+/// Fila como está no banco (o estado "aberta agora" é do motor).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueRow {
+    pub id: QueueId,
+    pub name: String,
+    pub max_concurrent: u32,
+    pub schedule: Schedule,
+}
+
 /// Linha completa de um download (inclui campos internos).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DownloadRow {
@@ -71,6 +105,8 @@ pub struct DownloadRow {
     pub last_modified: Option<String>,
     pub error: Option<String>,
     pub created_at: i64,
+    pub queue_id: QueueId,
+    pub position: i64,
 }
 
 impl DownloadRow {
@@ -97,6 +133,8 @@ impl DownloadRow {
             resumable: self.resumable,
             error: self.error.clone(),
             created_at: self.created_at,
+            queue_id: self.queue_id,
+            position: self.position,
         }
     }
 }
@@ -112,6 +150,7 @@ pub struct NewDownload {
     pub file_name: String,
     pub connections: u32,
     pub status: DownloadStatus,
+    pub queue_id: QueueId,
 }
 
 /// Resultado da sondagem salvo antes de começar a baixar.
@@ -160,7 +199,10 @@ impl Store {
         if version < 2 {
             conn.execute_batch(SCHEMA_V2)?;
         }
-        // Migrações futuras: `if version < 3 { ... }`
+        if version < 3 {
+            conn.execute_batch(SCHEMA_V3)?;
+        }
+        // Migrações futuras: `if version < 4 { ... }`
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -175,8 +217,9 @@ impl Store {
         let c = self.conn();
         c.execute(
             "INSERT INTO downloads (url, referrer, cookies, user_agent, dir, file_name, status,
-                                    connections, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                    connections, created_at, queue_id, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                     (SELECT COALESCE(MAX(position), 0) + 1 FROM downloads))",
             params![
                 d.url,
                 d.referrer,
@@ -186,7 +229,8 @@ impl Store {
                 d.file_name,
                 d.status.as_str(),
                 d.connections,
-                now()
+                now(),
+                d.queue_id
             ],
         )?;
         Ok(c.last_insert_rowid())
@@ -194,7 +238,8 @@ impl Store {
 
     const COLUMNS: &'static str =
         "id, url, referrer, dir, file_name, total_size, downloaded, status,
-        connections, resumable, etag, last_modified, error, created_at, cookies, user_agent";
+        connections, resumable, etag, last_modified, error, created_at, cookies, user_agent,
+        queue_id, position";
 
     fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRow> {
         let status: String = r.get(7)?;
@@ -215,6 +260,8 @@ impl Store {
             created_at: r.get(13)?,
             cookies: r.get(14)?,
             user_agent: r.get(15)?,
+            queue_id: r.get(16)?,
+            position: r.get(17)?,
         })
     }
 
@@ -227,7 +274,10 @@ impl Store {
     }
 
     pub fn list(&self) -> Result<Vec<DownloadRow>> {
-        let sql = format!("SELECT {} FROM downloads ORDER BY id", Self::COLUMNS);
+        let sql = format!(
+            "SELECT {} FROM downloads ORDER BY position, id",
+            Self::COLUMNS
+        );
         let c = self.conn();
         let mut stmt = c.prepare(&sql)?;
         let rows = stmt.query_map([], Self::map_row)?;
@@ -246,12 +296,195 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Ids na fila, em ordem de chegada.
-    pub fn queued_ids(&self) -> Result<Vec<DownloadId>> {
+    /// Downloads aguardando (id, fila), na ordem em que devem começar.
+    pub fn queued(&self) -> Result<Vec<(DownloadId, QueueId)>> {
         let c = self.conn();
-        let mut stmt = c.prepare("SELECT id FROM downloads WHERE status = 'queued' ORDER BY id")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut stmt = c.prepare(
+            "SELECT id, queue_id FROM downloads WHERE status = 'queued' ORDER BY position, id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Ids aguardando, na ordem (atalho para testes e diagnósticos).
+    pub fn queued_ids(&self) -> Result<Vec<DownloadId>> {
+        Ok(self.queued()?.into_iter().map(|(id, _)| id).collect())
+    }
+
+    fn map_queue(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
+        Ok(QueueRow {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            max_concurrent: r.get(2)?,
+            schedule: Schedule {
+                enabled: r.get(3)?,
+                start: r.get(4)?,
+                stop: r.get(5)?,
+                days: r.get(6)?,
+            },
+        })
+    }
+
+    const QUEUE_COLUMNS: &'static str =
+        "id, name, max_concurrent, sched_enabled, sched_start, sched_stop, sched_days";
+
+    pub fn queues(&self) -> Result<Vec<QueueRow>> {
+        let sql = format!("SELECT {} FROM queues ORDER BY id", Self::QUEUE_COLUMNS);
+        let c = self.conn();
+        let mut stmt = c.prepare(&sql)?;
+        let rows = stmt.query_map([], Self::map_queue)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn queue(&self, id: QueueId) -> Result<Option<QueueRow>> {
+        let sql = format!("SELECT {} FROM queues WHERE id = ?1", Self::QUEUE_COLUMNS);
+        Ok(self
+            .conn()
+            .query_row(&sql, [id], Self::map_queue)
+            .optional()?)
+    }
+
+    pub fn insert_queue(&self, q: &QueueConfig) -> Result<QueueId> {
+        let c = self.conn();
+        c.execute(
+            "INSERT INTO queues (name, max_concurrent, sched_enabled, sched_start, sched_stop,
+                                 sched_days)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                q.name,
+                q.max_concurrent,
+                q.schedule.enabled,
+                q.schedule.start,
+                q.schedule.stop,
+                q.schedule.days
+            ],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn update_queue(&self, id: QueueId, q: &QueueConfig) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE queues SET name = ?2, max_concurrent = ?3, sched_enabled = ?4,
+             sched_start = ?5, sched_stop = ?6, sched_days = ?7 WHERE id = ?1",
+            params![
+                id,
+                q.name,
+                q.max_concurrent,
+                q.schedule.enabled,
+                q.schedule.start,
+                q.schedule.stop,
+                q.schedule.days
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Exclui a fila; os downloads dela vão para o fim da Principal.
+    /// Devolve os ids movidos. A Principal não pode ser excluída.
+    pub fn delete_queue(&self, id: QueueId) -> Result<Vec<DownloadId>> {
+        anyhow::ensure!(id != MAIN_QUEUE, "a fila Principal não pode ser excluída");
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let moved: Vec<DownloadId> = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM downloads WHERE queue_id = ?1 ORDER BY position")?;
+            let rows = stmt.query_map([id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for &d in &moved {
+            tx.execute(
+                "UPDATE downloads SET queue_id = ?2,
+                 position = (SELECT MAX(position) + 1 FROM downloads) WHERE id = ?1",
+                params![d, MAIN_QUEUE],
+            )?;
+        }
+        tx.execute("DELETE FROM queues WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Move o download para o fim de outra fila.
+    pub fn set_queue(&self, id: DownloadId, queue_id: QueueId) -> Result<()> {
+        self.conn().execute(
+            "UPDATE downloads SET queue_id = ?2,
+             position = (SELECT MAX(position) + 1 FROM downloads) WHERE id = ?1",
+            params![id, queue_id],
+        )?;
+        Ok(())
+    }
+
+    /// Reordena o download entre os não concluídos da mesma fila.
+    /// Devolve os ids cuja posição mudou.
+    pub fn reorder(&self, id: DownloadId, to: MoveTo) -> Result<Vec<DownloadId>> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let (queue_id, pos): (QueueId, i64) = tx.query_row(
+            "SELECT queue_id, position FROM downloads WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let neighbor = |sql: &str| -> rusqlite::Result<Option<(DownloadId, i64)>> {
+            tx.query_row(sql, params![queue_id, pos, id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+        };
+        let same = "FROM downloads WHERE queue_id = ?1 AND status <> 'completed' AND id <> ?3";
+        let changed = match to {
+            MoveTo::Up | MoveTo::Down => {
+                let sql = if to == MoveTo::Up {
+                    format!(
+                        "SELECT id, position {same} AND position <= ?2 ORDER BY position DESC, id DESC LIMIT 1"
+                    )
+                } else {
+                    format!(
+                        "SELECT id, position {same} AND position >= ?2 ORDER BY position, id LIMIT 1"
+                    )
+                };
+                match neighbor(&sql)? {
+                    // Posições iguais não deveriam existir, mas trocar não basta nesse caso.
+                    Some((other, other_pos)) if other_pos != pos => {
+                        tx.execute(
+                            "UPDATE downloads SET position = ?2 WHERE id = ?1",
+                            params![id, other_pos],
+                        )?;
+                        tx.execute(
+                            "UPDATE downloads SET position = ?2 WHERE id = ?1",
+                            params![other, pos],
+                        )?;
+                        vec![id, other]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            MoveTo::Top | MoveTo::Bottom => {
+                let sql = if to == MoveTo::Top {
+                    format!("SELECT id, position {same} ORDER BY position, id LIMIT 1")
+                } else {
+                    format!("SELECT id, position {same} ORDER BY position DESC, id DESC LIMIT 1")
+                };
+                match neighbor(&sql)? {
+                    Some((_, edge))
+                        if (to == MoveTo::Top && edge <= pos)
+                            || (to == MoveTo::Bottom && edge >= pos) =>
+                    {
+                        let new = if to == MoveTo::Top {
+                            edge - 1
+                        } else {
+                            edge + 1
+                        };
+                        tx.execute(
+                            "UPDATE downloads SET position = ?2 WHERE id = ?1",
+                            params![id, new],
+                        )?;
+                        vec![id]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+        };
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn set_status(
@@ -416,7 +649,15 @@ impl Store {
         if let Some(v) = get("download_dir")? {
             s.download_dir = v;
         }
-        if let Some(v) = get("max_concurrent")?.and_then(|v| v.parse().ok()) {
+        // Desde a v3 o limite de simultâneos é o da fila Principal.
+        if let Some(v) = c
+            .query_row(
+                "SELECT max_concurrent FROM queues WHERE id = ?1",
+                [MAIN_QUEUE],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
             s.max_concurrent = v;
         }
         if let Some(v) = get("default_connections")?.and_then(|v| v.parse().ok()) {
@@ -424,6 +665,9 @@ impl Store {
         }
         if let Some(v) = get("speed_limit")?.and_then(|v| v.parse().ok()) {
             s.speed_limit = v;
+        }
+        if let Some(v) = get("max_total")?.and_then(|v| v.parse().ok()) {
+            s.max_total = v;
         }
         Ok(s)
     }
@@ -433,9 +677,9 @@ impl Store {
         let tx = c.transaction()?;
         for (k, v) in [
             ("download_dir", s.download_dir.clone()),
-            ("max_concurrent", s.max_concurrent.to_string()),
             ("default_connections", s.default_connections.to_string()),
             ("speed_limit", s.speed_limit.to_string()),
+            ("max_total", s.max_total.to_string()),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -443,6 +687,10 @@ impl Store {
                 params![k, v],
             )?;
         }
+        tx.execute(
+            "UPDATE queues SET max_concurrent = ?2 WHERE id = ?1",
+            params![MAIN_QUEUE, s.max_concurrent],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -464,6 +712,7 @@ mod tests {
                 file_name: String::new(),
                 connections: 4,
                 status: DownloadStatus::Queued,
+                queue_id: MAIN_QUEUE,
             })
             .unwrap()
     }
@@ -502,6 +751,98 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].cookies, None);
         assert_eq!(rows[0].user_agent, None);
+        assert_eq!(rows[0].queue_id, MAIN_QUEUE);
+    }
+
+    #[test]
+    fn migrates_v2_database_into_main_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute_batch(SCHEMA_V2).unwrap();
+            c.pragma_update(None, "user_version", 2).unwrap();
+            for url in ["https://ex.com/a", "https://ex.com/b"] {
+                c.execute(
+                    "INSERT INTO downloads (url, dir, status, connections, created_at)
+                     VALUES (?1, 'C:\\D', 'queued', 4, 0)",
+                    [url],
+                )
+                .unwrap();
+            }
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES ('max_concurrent', '5')",
+                [],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let qs = s.queues().unwrap();
+        assert_eq!(qs.len(), 1);
+        assert_eq!(qs[0].name, "Principal");
+        assert_eq!(qs[0].max_concurrent, 5, "herda o limite antigo");
+        assert!(!qs[0].schedule.enabled);
+        let rows = s.list().unwrap();
+        assert_eq!(rows.iter().map(|r| r.position).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(s.queued().unwrap(), vec![(1, MAIN_QUEUE), (2, MAIN_QUEUE)]);
+    }
+
+    #[test]
+    fn queues_crud_and_reorder() {
+        let s = Store::open_in_memory().unwrap();
+        let a = new_dl(&s);
+        let b = new_dl(&s);
+        let c = new_dl(&s);
+        assert_eq!(s.queued_ids().unwrap(), vec![a, b, c]);
+
+        assert_eq!(s.reorder(c, MoveTo::Top).unwrap(), vec![c]);
+        assert_eq!(s.queued_ids().unwrap(), vec![c, a, b]);
+        assert_eq!(s.reorder(a, MoveTo::Down).unwrap(), vec![a, b]);
+        assert_eq!(s.queued_ids().unwrap(), vec![c, b, a]);
+        assert!(
+            s.reorder(a, MoveTo::Down).unwrap().is_empty(),
+            "já é o último"
+        );
+        assert!(
+            s.reorder(c, MoveTo::Up).unwrap().is_empty(),
+            "já é o primeiro"
+        );
+        assert_eq!(s.reorder(c, MoveTo::Bottom).unwrap(), vec![c]);
+        assert_eq!(s.queued_ids().unwrap(), vec![b, a, c]);
+
+        let cfg = QueueConfig {
+            name: "Noite".into(),
+            max_concurrent: 2,
+            schedule: Schedule {
+                enabled: true,
+                ..Schedule::default()
+            },
+        };
+        let q = s.insert_queue(&cfg).unwrap();
+        assert_eq!(s.queue(q).unwrap().unwrap().schedule, cfg.schedule);
+        s.set_queue(b, q).unwrap();
+        assert_eq!(s.get(b).unwrap().unwrap().queue_id, q);
+        // Reordenar só considera a própria fila.
+        assert!(s.reorder(b, MoveTo::Up).unwrap().is_empty());
+        assert_eq!(
+            s.reorder(a, MoveTo::Up).unwrap().len(),
+            0,
+            "a é o 1º da Principal"
+        );
+
+        let renamed = QueueConfig {
+            name: "Madrugada".into(),
+            ..cfg
+        };
+        assert!(s.update_queue(q, &renamed).unwrap());
+        assert_eq!(s.queue(q).unwrap().unwrap().name, "Madrugada");
+
+        assert!(s.delete_queue(MAIN_QUEUE).is_err());
+        assert_eq!(s.delete_queue(q).unwrap(), vec![b]);
+        assert_eq!(s.get(b).unwrap().unwrap().queue_id, MAIN_QUEUE);
+        assert_eq!(s.queued_ids().unwrap(), vec![a, c, b], "foi para o fim");
+        assert_eq!(s.queues().unwrap().len(), 1);
     }
 
     #[test]
@@ -537,14 +878,23 @@ mod tests {
             max_concurrent: 3,
             default_connections: 8,
             speed_limit: 0,
+            max_total: 0,
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
         let changed = Settings {
             speed_limit: 1024,
+            max_total: 4,
             ..d.clone()
         };
         s.save_settings(&changed).unwrap();
-        assert_eq!(s.load_settings(d).unwrap(), changed);
+        assert_eq!(s.load_settings(d.clone()).unwrap(), changed);
+        let fewer = Settings {
+            max_concurrent: 1,
+            ..changed
+        };
+        s.save_settings(&fewer).unwrap();
+        assert_eq!(s.queue(MAIN_QUEUE).unwrap().unwrap().max_concurrent, 1);
+        assert_eq!(s.load_settings(d).unwrap(), fewer);
     }
 
     #[test]
