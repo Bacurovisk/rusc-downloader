@@ -56,6 +56,46 @@ export function nameFromUrl(url) {
   }
 }
 
+/**
+ * Página de vídeo que o Rusc baixaria com o yt-dlp? A extensão não envia essas
+ * páginas: as lojas proíbem facilitar o download de mídia protegida. A lista é
+ * a de `is_video_page`, em crates/rusc-core/src/video.rs.
+ */
+export function isVideoPage(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.replace(/^(www|m|music)\./, "");
+  const [a, b, c] = u.pathname.split("/").filter(Boolean);
+  switch (host) {
+    case "youtube.com":
+      return (a === "watch" && !!u.searchParams.get("v")) || (["shorts", "live"].includes(a) && !!b);
+    case "youtu.be":
+    case "dai.ly":
+    case "fb.watch":
+    case "clips.twitch.tv":
+    case "vm.tiktok.com":
+      return !!a;
+    case "vimeo.com":
+      return /^\d+$/.test(a ?? "");
+    case "dailymotion.com":
+      return a === "video" && !!b;
+    case "twitch.tv":
+      return (a === "videos" && !!b) || (b === "clip" && !!c);
+    case "tiktok.com":
+      return b === "video" && !!c;
+    case "instagram.com":
+      return a === "reel" && !!b;
+    case "facebook.com":
+      return (a === "reel" && !!b) || b === "videos" || (a === "watch" && !!u.searchParams.get("v"));
+    default:
+      return false;
+  }
+}
+
 /** O host é um dos domínios da lista (ou subdomínio deles)? */
 export function hostMatches(host, patterns) {
   const h = String(host ?? "").toLowerCase();

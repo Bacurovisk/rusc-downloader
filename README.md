@@ -3,7 +3,7 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.2.0**, a primeira versão que se atualiza pela própria janela.
+> Status: **v0.3.0**, com a extensão para Firefox e a ação ao terminar uma fila.
 
 ## Instalar
 
@@ -101,7 +101,7 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão e o ins
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge, Brave e Firefox, a mesma pasta para todos (JavaScript puro, sem build). |
 | `installer/` | Instalador (Inno Setup), scripts que o geram e testam, e modelos dos manifestos do winget. |
-| `assets/` | Ícone dos executáveis e do instalador. |
+| `assets/` | Ícone dos executáveis e do instalador; em `assets/loja`, textos e imagem para a Chrome Web Store. |
 
 ### Como um download funciona
 
@@ -254,8 +254,8 @@ powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 O `-ExecutionPolicy Bypass` vale só para esse comando: o Windows vem com a execução de scripts desligada
 ("a execução de scripts foi desabilitada neste sistema") e, assim, não é preciso mudar isso no PC.
 
-Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget, o pacote da
-extensão para a loja da Mozilla (`dist\firefox`) e o `SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
+Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget, os pacotes
+da extensão para as lojas (`dist\firefox` e `dist\chrome`) e o `SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
 
 O CI roda o mesmo script a cada push e depois o `installer\test.ps1`, que instala, atualiza com o
 programa aberto e desinstala numa máquina limpa, conferindo arquivos, registro e processos. O
@@ -291,7 +291,7 @@ logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.2.0` e `git push origin v0.2.0`.
+2. Crie e envie a tag: `git tag v0.3.0` e `git push origin v0.3.0`.
 3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
    *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
    a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
@@ -299,14 +299,15 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.2.0" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.3.0" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
    conta do GitHub. Troque o número no título a cada versão.
 
-5. Firefox, se a extensão mudou: envie o zip de `dist\firefox` à Mozilla (veja
-   [Publicar na loja da Mozilla](#publicar-na-loja-da-mozilla)). Ele também vem no artefato
+5. Se a extensão mudou: envie os zips de `dist\firefox` e `dist\chrome` às lojas (veja
+   [Publicar na loja da Mozilla](#publicar-na-loja-da-mozilla) e
+   [Publicar na Chrome Web Store](#publicar-na-chrome-web-store)). Eles também vêm no artefato
    `rusc-downloader-windows-x64` da página da execução do CI.
 
 O repositório precisa estar **público**: num repositório privado, ninguém consegue baixar os arquivos,
@@ -525,7 +526,9 @@ Como funciona:
 Recursos:
 
 - **Menu de contexto** "Baixar com Rusc" em links e "Baixar mídia com Rusc" em vídeo, áudio
-  e imagem (se o Rusc falhar, baixa pelo navegador).
+  e imagem (se o Rusc falhar, baixa pelo navegador). Links de páginas de vídeo (YouTube, Vimeo etc.) não
+  são enviados pela extensão, por causa das regras das lojas: o ícone mostra `!`. Para baixá-los, veja
+  [Vídeos (yt-dlp)](#vídeos-yt-dlp).
 - **Regras** (botão da extensão → *Regras de captura…*): ligar/desligar a captura, tamanho
   mínimo (padrão 1 MB), capturar só certas extensões, nunca capturar certas extensões ou sites.
 - **Tecla para pular** (padrão **Alt**, configurável: Shift, Ctrl ou nenhuma): segure-a ao
@@ -553,8 +556,8 @@ O instalador já registra o `rusc-host.exe` nos navegadores. Falta carregar a ex
 
 Depois de atualizar o Rusc, clique em **Recarregar** (↻) na extensão, ou reinicie o navegador.
 
-O ID da extensão deve ser `fpdmlbnfgnmbndknmipdohabmeohhjgo` (fixo graças ao campo `key`
-do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: de uma loja):
+O ID da extensão carregada pela pasta deve ser `fpdmlbnfgnmbndknmipdohabmeohhjgo` (fixo graças ao campo `key`
+do `manifest.json`); o da Chrome Web Store é `nolnkpgjmjgjnlchkjglelpeffgcedak`. O host autoriza os dois. Para autorizar outro ID:
 `rusc-host.exe --install --extension-id <ID>`.
 
 ### Testar a extensão a partir do código
@@ -581,7 +584,7 @@ do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: d
 3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.2.0** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.3.0** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
@@ -591,6 +594,23 @@ do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: d
 
 Depuração: em `chrome://extensions` (ou `edge://extensions`), clique em **service worker** na
 extensão para ver o console. Testes das regras: `node --test extension/test/rules.test.mjs`.
+
+### Publicar na Chrome Web Store
+
+Só o dono do projeto precisa disto. A loja atende Chrome, Brave e Edge (no Edge, o usuário permite antes as
+extensões de outras lojas).
+
+1. Gere o pacote com o `installer\build.ps1`: ele sai em `dist\chrome\rusc-downloader-<versão>-chrome.zip`,
+   sem o campo `key` do `manifest.json`, porque é a loja que define o ID.
+2. No [painel](https://chrome.google.com/webstore/devconsole), abra o item **Rusc Downloader** (ID
+   `nolnkpgjmjgjnlchkjglelpeffgcedak`, já autorizado no `rusc-host` a partir da 0.3.0) e envie o zip na aba
+   do pacote.
+3. Publique antes o Rusc 0.3.0 ou mais novo: com a 0.2.0, a extensão da loja aparece como desconectada.
+4. Preencha o formulário com os textos de [`assets/loja/chrome.md`](assets/loja/chrome.md) e envie para revisão.
+   Cada envio seguinte precisa de um número de versão maior.
+
+Quem usava a extensão carregada pela pasta deve removê-la ao instalar a da loja: as duas juntas capturariam o
+mesmo download.
 
 ## Extensão no Firefox
 
@@ -614,7 +634,7 @@ o envio ao Rusc são os mesmos. O que muda:
 O Firefox comum só instala de vez extensões assinadas pela Mozilla. Enquanto a do Rusc não está na loja,
 ela pode ser carregada até o Firefox ser fechado:
 
-1. Registre o host. O instalador faz isso a partir da versão seguinte à 0.2.0; pelo código, compile e
+1. Registre o host. O instalador faz isso a partir da 0.3.0; pelo código, compile e
    rode `.\target\release\rusc-host.exe --install`.
 2. Abra `about:debugging#/runtime/this-firefox` e clique em **Carregar extensão temporária...**.
 3. Escolha o arquivo `manifest.json` da pasta `extension`.
@@ -643,6 +663,11 @@ Para enviar código, leia antes o [guia de contribuição](CONTRIBUTING.md) e o
 [ACCESSIBILITY.md](ACCESSIBILITY.md).
 
 Falhas de segurança **não** devem ser abertas como issue: siga a [política de segurança](SECURITY.md).
+
+## Privacidade
+
+Nada vai para os autores nem para terceiros. O que a extensão entrega ao Rusc e o que fica guardado no PC está na
+[política de privacidade](PRIVACY.md).
 
 ## Licença
 

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULTS, baseName, cookieHeader, extOf, hostMatches, nameFromUrl, parseList,
+  DEFAULTS, baseName, cookieHeader, extOf, hostMatches, isVideoPage, nameFromUrl, parseList,
   shouldCapture, skipKeyHeld,
 } from "../rules.js";
 
@@ -70,6 +70,19 @@ test("listas de extensões e sites", () => {
   assert.equal(shouldCapture(item(), { ignoreHosts: "outro.com" }).capture, true);
   // sem nome do navegador, usa a URL
   assert.equal(shouldCapture(item({ filename: "" }), { extensions: "zip" }).capture, true);
+});
+
+test("páginas de vídeo não vão para o Rusc", () => {
+  for (const url of [
+    "https://www.youtube.com/watch?v=abc", "https://m.youtube.com/shorts/abc", "https://youtu.be/abc",
+    "https://vimeo.com/123", "https://www.dailymotion.com/video/x1", "https://www.twitch.tv/videos/1",
+    "https://www.twitch.tv/canal/clip/abc", "https://www.tiktok.com/@a/video/1",
+    "https://www.instagram.com/reel/abc/", "https://www.facebook.com/watch?v=1",
+  ]) assert.equal(isVideoPage(url), true, url);
+  for (const url of [
+    "https://www.youtube.com/", "https://www.youtube.com/watch", "https://vimeo.com/sobre",
+    "https://ex.com/video.mp4", "https://notyoutube.com/watch?v=abc", "inválida",
+  ]) assert.equal(isVideoPage(url), false, url);
 });
 
 test("cookies e tecla", () => {
