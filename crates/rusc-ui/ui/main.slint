@@ -57,6 +57,30 @@ component IconButton inherits Rectangle {
     }
 }
 
+// Ícone de ajuda: a explicação aparece ao parar o mouse.
+component HelpIcon inherits Rectangle {
+    in property <string> tip;
+    width: 24px;
+    height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: image;
+    accessible-label: root.tip;
+
+    Image {
+        width: 16px;
+        height: 16px;
+        source: @image-url("icons/info.svg");
+        colorize: #808080;
+    }
+
+    Tooltip {
+        TipText {
+            text: root.tip;
+        }
+    }
+}
+
 // Linha da tela de configurações: nome à esquerda, controle à direita.
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
@@ -819,6 +843,10 @@ export component MainWindow inherits Window {
                         text <=> root.form.stop;
                     }
 
+                    HelpIcon {
+                        tip: "Fim antes do início = passa da meia-noite; início igual ao fim = 24 horas.";
+                    }
+
                     Rectangle {
                         horizontal-stretch: 1;
                     }
@@ -865,13 +893,8 @@ export component MainWindow inherits Window {
 
                 HorizontalBox {
                     padding: 0px;
-                    Text {
-                        text: "Fim antes do início = passa da meia-noite; início igual ao fim = 24 horas.";
-                        font-size: 11px;
-                        color: #808080;
-                        vertical-alignment: center;
+                    Rectangle {
                         horizontal-stretch: 1;
-                        overflow: elide;
                     }
 
                     // A Principal (id 1) não pode ser excluída.
@@ -943,6 +966,10 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 overflow: elide;
                 color: #808080;
+            }
+
+            if !root.show-settings: HelpIcon {
+                tip: "Botão direito num download: ordem, fila e verificação";
             }
         }
     }
