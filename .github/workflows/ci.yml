@@ -37,15 +37,16 @@ jobs:
       - name: Testes da extensão (regras de captura)
         run: node --test extension/test/rules.test.mjs
 
-      - name: Build release
-        run: cargo build --workspace --release --locked
+      # Os mesmos passos do lançamento (release.yml), para o instalador ser
+      # testado a cada mudança e poder ser baixado da página da execução.
+      - name: Gerar o instalador
+        run: ./installer/build.ps1
+
+      - name: Testar o instalador
+        run: ./installer/test.ps1
 
       - uses: actions/upload-artifact@v7
         with:
           name: rusc-downloader-windows-x64
-          path: |
-            target/release/rusc-core.exe
-            target/release/rusc-ui.exe
-            target/release/rusc-host.exe
-            extension/
+          path: dist/
           if-no-files-found: error

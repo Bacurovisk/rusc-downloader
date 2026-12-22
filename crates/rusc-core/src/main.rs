@@ -5,6 +5,12 @@
 //! Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas
 //! mostra a janela do que já está rodando.
 //!
+//! Opções de linha de comando:
+//! * `--open`: abre a janela junto (é o que o atalho do menu Iniciar usa);
+//! * `--quit`: encerra o núcleo em execução e espera ele terminar, para o
+//!   instalador poder trocar os arquivos. Sai com 0 se encerrou, 3 se não
+//!   havia núcleo rodando e 1 se não conseguiu.
+//!
 //! No build de release não há janela de console; o log vai para
 //! `rusc-core.log` na pasta de dados. Variáveis úteis no desenvolvimento:
 //! * `RUST_LOG=debug` — mais detalhes no log;
@@ -16,6 +22,7 @@
 mod autostart;
 #[cfg(windows)]
 mod clipwatch;
+mod quit;
 #[cfg(windows)]
 mod tray;
 
@@ -60,6 +67,11 @@ fn init_log(dir: &Path) {
 }
 
 fn main() -> ExitCode {
+    let arg = std::env::args().nth(1);
+    if arg.as_deref() == Some("--quit") {
+        return quit::run();
+    }
+    let open_window = arg.as_deref() == Some("--open");
     let dir = match data_dir() {
         Ok(d) => d,
         Err(e) => {
@@ -68,7 +80,7 @@ fn main() -> ExitCode {
         }
     };
     init_log(&dir);
-    match run(&dir) {
+    match run(&dir, open_window) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             error!("{e:#}");
@@ -77,7 +89,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(dir: &Path) -> Result<()> {
+fn run(dir: &Path, open_window: bool) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -118,6 +130,9 @@ fn run(dir: &Path) -> Result<()> {
         });
     }
     let server = rt.spawn(server::serve(engine.clone(), listener, shutdown.clone()));
+    if open_window {
+        rusc_core::window::open(&engine);
+    }
 
     wait_for_shutdown(&rt, &engine, &shutdown);
 

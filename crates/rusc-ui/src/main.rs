@@ -625,6 +625,14 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
                         }
                     }
                     msg = msg_rx.recv() => match msg {
+                        // Usuário escolheu "Sair" na bandeja ou o instalador pediu:
+                        // fecha a janela também e para por aqui, senão ela
+                        // iniciaria o núcleo de novo ao perder a conexão.
+                        Some(ServerMessage::Event { event: Event::ShuttingDown }) => {
+                            let _ = slint::quit_event_loop();
+                            reader_task.abort();
+                            return;
+                        }
                         Some(m) => handle_message(&weak, m),
                         None => break,
                     },
@@ -679,11 +687,8 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 apply(weak, UiUpdate::Offer(url, file_name, video));
             }
             Event::ToolsChanged { tools } => apply(weak, UiUpdate::Tools(tools)),
-            // Usuário escolheu "Sair" na bandeja: fecha a janela também, senão
-            // ela iniciaria o núcleo de novo ao perder a conexão.
-            Event::ShuttingDown => {
-                let _ = slint::quit_event_loop();
-            }
+            // Tratado em `ipc_loop`.
+            Event::ShuttingDown => {}
         },
     }
 }

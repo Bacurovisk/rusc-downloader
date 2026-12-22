@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -42,15 +43,20 @@ impl Drop for UiGuard {
     }
 }
 
+/// Quanto esperar, ao encerrar, até o aviso chegar às janelas abertas.
+const GOODBYE: Duration = Duration::from_secs(2);
+
 /// Aceita conexões até `shutdown` disparar.
 pub async fn serve(engine: Engine, mut listener: Listener, shutdown: CancellationToken) {
+    let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
+            Some(_) = clients.join_next() => {}
             conn = listener.accept() => match conn {
                 Ok(stream) => {
                     debug!("cliente conectado");
-                    tokio::spawn(handle_client(engine.clone(), stream, shutdown.clone()));
+                    clients.spawn(handle_client(engine.clone(), stream, shutdown.clone()));
                 }
                 Err(e) => {
                     warn!("falha ao aceitar conexão: {e}");
@@ -59,6 +65,9 @@ pub async fn serve(engine: Engine, mut listener: Listener, shutdown: Cancellatio
             }
         }
     }
+    // Sem o aviso de encerramento, a janela acharia que o núcleo caiu e o
+    // iniciaria de novo.
+    let _ = tokio::time::timeout(GOODBYE, clients.join_all()).await;
 }
 
 /// Conversa com um cliente: lê pedidos, responde e repassa eventos.

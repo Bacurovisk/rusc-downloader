@@ -1,0 +1,176 @@
+﻿<#
+Gera em dist\ tudo o que vai para um lançamento:
+  rusc-downloader-<versão>-setup-x64.exe   instalador (Inno Setup)
+  rusc-downloader-<versão>-x64.zip         versão portátil, usada pelo Scoop
+  rusc-downloader.json                     manifesto do Scoop
+  SHA256SUMS                               hashes dos arquivos acima
+  winget\                                  manifestos para enviar ao winget
+
+Uso: .\installer\build.ps1
+Precisa do Rust, das Build Tools do Visual Studio e do Inno Setup 6
+(winget install JRSoftware.InnoSetup).
+#>
+param(
+    # Pasta com os executáveis já compilados (pula a compilação).
+    [string]$BinDir
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$dist = Join-Path $root 'dist'
+$repo = 'https://github.com/Bacurovisk/rusc-downloader'
+$utf8 = [Text.UTF8Encoding]::new($false)
+
+function Invoke-Checked([scriptblock]$Command) {
+    & $Command
+    if ($LASTEXITCODE -ne 0) { throw "Falhou (código $LASTEXITCODE): $Command" }
+}
+
+function Get-Sha256([string]$Path) { (Get-FileHash $Path -Algorithm SHA256).Hash }
+
+# Sempre com \n, para o conteúdo não depender de onde foi gerado.
+function Write-Text([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, $Text.Replace("`r`n", "`n").TrimEnd() + "`n", $utf8)
+}
+
+Set-Location $root
+
+# --- Versão: uma só, a do Cargo.toml ---
+$cargoToml = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
+if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version = "(\d+\.\d+\.\d+)"') {
+    throw 'Versão não encontrada no Cargo.toml'
+}
+$version = $Matches[1]
+$extVersion = ([IO.File]::ReadAllText((Join-Path $root 'extension/manifest.json')) | ConvertFrom-Json).version
+if ($extVersion -ne $version) {
+    throw "Versões diferentes: Cargo.toml $version, extension/manifest.json $extVersion"
+}
+
+# Data do commit em todos os arquivos: a hora do build não muda o resultado.
+$epoch = Invoke-Checked { git log -1 --format=%ct }
+$date = [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).UtcDateTime
+$env:SOURCE_DATE_EPOCH = $epoch
+
+# --- Compilar ---
+if (-not $BinDir) {
+    $target = 'x86_64-pc-windows-msvc'
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+    $before = $env:CARGO_ENCODED_RUSTFLAGS
+    # Separados por 0x1F porque os caminhos podem ter espaços.
+    $env:CARGO_ENCODED_RUSTFLAGS = @(
+        # Sem depender do Visual C++ Redistributable, que um Windows novo não tem.
+        '-Ctarget-feature=+crt-static'
+        # Sem data de compilação nem caminhos deste PC dentro dos executáveis.
+        '-Clink-arg=/Brepro'
+        "--remap-path-prefix=$cargoHome=/cargo"
+        "--remap-path-prefix=$root=/rusc"
+    ) -join [char]0x1F
+    try {
+        Invoke-Checked { cargo build --workspace --release --locked --target $target }
+    }
+    finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $before
+    }
+    $BinDir = Join-Path $root "target/$target/release"
+}
+
+# --- Juntar os arquivos do programa ---
+if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+$stage = Join-Path $dist 'app'
+New-Item $stage -ItemType Directory -Force | Out-Null
+foreach ($exe in 'rusc-core.exe', 'rusc-ui.exe', 'rusc-host.exe') {
+    Copy-Item (Join-Path $BinDir $exe) $stage
+}
+Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
+Copy-Item (Join-Path $root 'extension') $stage -Recurse
+Remove-Item (Join-Path $stage 'extension/test') -Recurse
+$files = Get-ChildItem $stage -Recurse -File
+foreach ($f in $files) { $f.LastWriteTimeUtc = $date }
+
+# --- Zip portátil (à mão: ordem e datas fixas) ---
+Add-Type -AssemblyName System.IO.Compression
+$zipName = "rusc-downloader-$version-x64.zip"
+$zipPath = Join-Path $dist $zipName
+$names = [string[]]($files | ForEach-Object { $_.FullName.Substring($stage.Length + 1).Replace('\', '/') })
+[Array]::Sort($names, [StringComparer]::Ordinal)
+$zipStream = [IO.File]::Create($zipPath)
+$zip = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Create)
+foreach ($name in $names) {
+    $entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+    $entry.LastWriteTime = [DateTimeOffset]::new($date)
+    $out = $entry.Open()
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $stage $name))
+    $out.Write($bytes, 0, $bytes.Length)
+    $out.Dispose()
+}
+$zip.Dispose()
+$zipStream.Dispose()
+
+# --- Instalador ---
+$iscc = @(
+    $env:ISCC
+    (Get-Command iscc -ErrorAction SilentlyContinue).Source
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $iscc) { throw 'Inno Setup 6 não encontrado. Instale com: winget install JRSoftware.InnoSetup' }
+$isccArgs = @(
+    '/Qp'
+    "/DVersion=$version"
+    "/DSourceDir=$stage"
+    "/DOutputDir=$dist"
+    "/DIconFile=$(Join-Path $root 'assets/rusc.ico')"
+    (Join-Path $PSScriptRoot 'rusc.iss')
+)
+Invoke-Checked { & $iscc @isccArgs }
+$setupName = "rusc-downloader-$version-setup-x64.exe"
+$setupPath = Join-Path $dist $setupName
+
+# --- Scoop ---
+$scoop = [ordered]@{
+    version      = $version
+    description  = 'Gerenciador de downloads leve, gratuito e de código aberto'
+    homepage     = $repo
+    license      = 'GPL-3.0-or-later'
+    notes        = @(
+        'Para atualizar, feche antes o Rusc no ícone da bandeja (Sair).'
+        'Captura pelo navegador: carregue a pasta "$dir\extension" na página de extensões, com o modo do desenvolvedor ligado.'
+    )
+    architecture = [ordered]@{
+        '64bit' = [ordered]@{
+            url  = "$repo/releases/download/v$version/$zipName"
+            hash = (Get-Sha256 $zipPath).ToLowerInvariant()
+        }
+    }
+    shortcuts    = @(, @('rusc-core.exe', 'Rusc Downloader', '--open'))
+    post_install = '& "$dir\rusc-host.exe" --install | Out-Null'
+    pre_uninstall = @(
+        'Start-Process "$dir\rusc-core.exe" -ArgumentList ''--quit'' -Wait'
+        'if ($cmd -eq ''uninstall'') {'
+        '    & "$dir\rusc-host.exe" --uninstall | Out-Null'
+        '    Remove-ItemProperty ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' ''Rusc Downloader'' -ErrorAction SilentlyContinue'
+        '}'
+    )
+}
+Write-Text (Join-Path $dist 'rusc-downloader.json') ($scoop | ConvertTo-Json -Depth 5)
+
+# --- winget ---
+$winget = Join-Path $dist 'winget'
+New-Item $winget -ItemType Directory | Out-Null
+foreach ($template in Get-ChildItem (Join-Path $PSScriptRoot 'winget') -Filter *.yaml) {
+    $text = [IO.File]::ReadAllText($template.FullName).
+        Replace('@VERSION@', $version).
+        Replace('@DATE@', $date.ToString('yyyy-MM-dd')).
+        Replace('@SHA256@', (Get-Sha256 $setupPath))
+    Write-Text (Join-Path $winget $template.Name) $text
+}
+
+# --- Hashes ---
+$sums = foreach ($name in $setupName, $zipName, 'rusc-downloader.json') {
+    "$((Get-Sha256 (Join-Path $dist $name)).ToLowerInvariant())  $name"
+}
+Write-Text (Join-Path $dist 'SHA256SUMS') ($sums -join "`n")
+
+Remove-Item $stage -Recurse
+Write-Host "`nPronto em ${dist}:"
+$sums | Write-Host

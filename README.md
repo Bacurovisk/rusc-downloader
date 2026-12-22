@@ -3,7 +3,38 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.1 em desenvolvimento (MVP)**. Ainda não há instalador.
+> Status: **v0.1.0, primeira versão pública em preparação**.
+
+## Instalar
+
+Windows 10 1809 ou mais novo, 64 bits. Não precisa de administrador nem de nada instalado antes.
+
+- **Instalador**: baixe `rusc-downloader-<versão>-setup-x64.exe` na
+  [página de lançamentos](https://github.com/Bacurovisk/rusc-downloader/releases) e abra.
+- **winget** (depois que o pacote for aceito no repositório da Microsoft):
+  `winget install Bacurovisk.RuscDownloader`
+- **Scoop**:
+  `scoop install https://github.com/Bacurovisk/rusc-downloader/releases/latest/download/rusc-downloader.json`
+- **Portátil**: extraia `rusc-downloader-<versão>-x64.zip` numa pasta e abra `rusc-core.exe --open`.
+
+Os executáveis ainda **não têm assinatura digital**, então o SmartScreen pode mostrar "O Windows
+protegeu o computador" na primeira vez: clique em **Mais informações** e em **Executar assim mesmo**.
+Para conferir o arquivo antes, compare o resultado de `Get-FileHash arquivo.exe` com o `SHA256SUMS` do
+lançamento, ou confirme que ele saiu do código deste repositório:
+`gh attestation verify arquivo.exe -R Bacurovisk/rusc-downloader`.
+
+O que o instalador faz:
+
+- Copia o programa para `%LOCALAPPDATA%\Programs\Rusc Downloader`, cria o atalho no menu Iniciar (na
+  área de trabalho, se você marcar) e registra a captura pelo navegador. Tudo só para o seu usuário.
+- **Atualizar** é instalar por cima, com o Rusc aberto mesmo: ele salva o progresso, fecha, é
+  trocado e volta. A lista, as filas e as configurações continuam.
+- **Desinstalar** (Configurações do Windows → Aplicativos) remove o programa, os atalhos, o início com
+  o Windows e o registro nos navegadores, e pergunta se deve apagar também a lista, as configurações
+  e os componentes de vídeo. Os arquivos que você baixou nunca são apagados.
+
+A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `extension` do programa, e
+é ativada à mão uma vez (veja [Ativar a extensão](#ativar-a-extensão)).
 
 ## Objetivos
 
@@ -30,6 +61,7 @@ Leve no uso de memória, com interface simples e direta.
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 | Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
 | Área de transferência: link de arquivo ou de vídeo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
+| Instalador por usuário, sem administrador, com atualização por cima e desinstalação limpa | ✅ |
 | Vídeos com o `yt-dlp` (programa externo): qualidade padrão ou escolhida ao adicionar, só áudio em MP3 | ✅ |
 
 ### Planejado (v0.2+)
@@ -38,7 +70,7 @@ Leve no uso de memória, com interface simples e direta.
 - Vídeos: listas de reprodução inteiras e sites que exigem login
 - Ação ao terminar uma fila (desligar ou suspender o PC)
 - Plugins isolados (Lua/WASM)
-- Instalação via winget, Scoop e GitHub Releases, com builds reproduzíveis
+- Assinatura digital do instalador
 
 Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para resolver por software).
 
@@ -56,7 +88,7 @@ Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para
 └────────────┘   stdin/stdout     └───────────┘
 ```
 
-O repositório é um workspace Cargo com quatro crates, mais a extensão em `extension/`:
+O repositório é um workspace Cargo com quatro crates, mais a extensão e o instalador:
 
 | Crate | Papel |
 |---|---|
@@ -65,6 +97,8 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão em `ext
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge e Brave (JavaScript puro, sem build). |
+| `installer/` | Instalador (Inno Setup), scripts que o geram e testam, e modelos dos manifestos do winget. |
+| `assets/` | Ícone dos executáveis e do instalador. |
 
 ### Como um download funciona
 
@@ -178,6 +212,47 @@ cargo run -p rusc-ui
 Se o núcleo não estiver rodando, a janela tenta iniciá-lo sozinha (`rusc-core.exe` na mesma pasta).
 O banco fica em `%LOCALAPPDATA%\Rusc Downloader\rusc.db` (mude com `RUSC_DATA_DIR`).
 
+### Gerar o instalador
+
+Com o Inno Setup 6.3 ou mais novo (`winget install JRSoftware.InnoSetup`):
+
+```powershell
+.\installer\build.ps1
+```
+
+Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget e o
+`SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
+
+O CI roda o mesmo script a cada push e depois o `installer\test.ps1`, que instala, atualiza com o
+programa aberto e desinstala numa máquina limpa, conferindo arquivos, registro e processos. O
+resultado fica para baixar na página da execução. **Não rode o `test.ps1` no PC em que você usa o
+Rusc**: ele termina desinstalando o programa.
+
+**Builds reproduzíveis**: a versão do Rust é fixa, as dependências vêm do `Cargo.lock`, e as datas e os
+caminhos locais ficam fora dos arquivos (todos levam a data do commit). Compilar o mesmo commit com as
+mesmas versões do Visual Studio e do Inno Setup deve dar os mesmos hashes; versões diferentes dessas
+ferramentas mudam o resultado.
+
+### Publicar uma versão
+
+1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
+   recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
+2. Crie e envie a tag: `git tag v0.1.0` e `git push origin v0.1.0`.
+3. O fluxo `release.yml` compila, testa e cria um **rascunho** em *Releases*. Revise e clique em
+   **Publish release**. A partir daí o Scoop já instala a versão nova.
+4. winget: baixe o artefato `winget` da página da execução do fluxo, extraia numa pasta e envie:
+
+   ```powershell
+   winget validate --manifest .\winget
+   wingetcreate submit --prtitle "New package: Bacurovisk.RuscDownloader version 0.1.0" .\winget
+   ```
+
+   O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
+   conta do GitHub. Nas próximas versões, o título é `Update: Bacurovisk.RuscDownloader to X.Y.Z`.
+
+O repositório precisa estar **público**: num repositório privado, ninguém consegue baixar os arquivos,
+e o winget e o Scoop não funcionam.
+
 ### Bandeja do sistema
 
 O núcleo mostra um ícone na área de notificação. Clique duplo abre a janela (ou traz para a
@@ -186,6 +261,8 @@ frente a que já está aberta); o botão direito tem **Abrir janela**, **Pausar 
 `HKCU\...\CurrentVersion\Run`) e **Sair**, que encerra o núcleo e fecha a janela.
 
 Só existe um núcleo por usuário: abrir `rusc-core.exe` de novo apenas mostra a janela.
+Opções: `rusc-core.exe --open` inicia já com a janela aberta (é o que o atalho do menu Iniciar usa) e
+`rusc-core.exe --quit` encerra o núcleo que está rodando e espera ele terminar.
 No build de release o núcleo não abre console; o log vai para
 `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
 
@@ -374,7 +451,26 @@ Recursos:
   Rusc; para eles, segure a tecla de pular ou ponha o site na lista de ignorados.
 - Os cookies ficam só no banco local (`rusc.db`) e são apagados quando o download termina.
 
-### Instalar e testar (sem empacotar)
+### Ativar a extensão
+
+O instalador já registra o `rusc-host.exe` nos navegadores. Falta carregar a extensão, uma vez só:
+
+1. Abra a página de extensões e ligue o modo do desenvolvedor:
+   - **Chrome**: `chrome://extensions`, **Modo do desenvolvedor** (canto superior direito).
+   - **Brave**: `brave://extensions`, igual ao Chrome.
+   - **Edge**: `edge://extensions`, **Modo de desenvolvedor** (à esquerda).
+2. Clique em **Carregar sem compactação** (no Edge, **Carregar descompactada**), cole
+   `%LOCALAPPDATA%\Programs\Rusc Downloader` na barra de endereço da janela que abrir e escolha a pasta
+   `extension`. Se instalou pelo Scoop, ela fica em `%USERPROFILE%\scoop\apps\rusc-downloader\current`.
+3. Clique no ícone da extensão: deve aparecer **Conectado ao Rusc**.
+
+Depois de atualizar o Rusc, clique em **Recarregar** (↻) na extensão, ou reinicie o navegador.
+
+O ID da extensão deve ser `fpdmlbnfgnmbndknmipdohabmeohhjgo` (fixo graças ao campo `key`
+do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: de uma loja):
+`rusc-host.exe --install --extension-id <ID>`.
+
+### Testar a extensão a partir do código
 
 1. Compile tudo (os três executáveis precisam ficar na mesma pasta):
 
@@ -392,17 +488,9 @@ Recursos:
    `rusc-host.exe`) e as chaves `HKCU\Software\Google\Chrome\NativeMessagingHosts\rusc.downloader`,
    `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\rusc.downloader` e a do Chromium.
    Rode de novo se mover a pasta. Para desfazer: `rusc-host.exe --uninstall`.
+   Só um registro vale por vez: instalar o Rusc faz o navegador voltar a usar a versão instalada.
 
-3. Carregue a extensão:
-   - **Chrome**: abra `chrome://extensions`, ligue o **Modo do desenvolvedor** (canto superior
-     direito), clique em **Carregar sem compactação** e escolha a pasta `extension` do repositório.
-   - **Brave**: abra `brave://extensions` e siga os mesmos passos do Chrome.
-   - **Edge**: abra `edge://extensions`, ligue o **Modo de desenvolvedor** (à esquerda), clique em
-     **Carregar descompactada** e escolha a mesma pasta.
-
-   O ID da extensão deve ser `fpdmlbnfgnmbndknmipdohabmeohhjgo` (fixo graças ao campo `key`
-   do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: de uma loja):
-   `rusc-host.exe --install --extension-id <ID>`.
+3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
 
 4. Teste:
    - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.1.0** (se o núcleo estava

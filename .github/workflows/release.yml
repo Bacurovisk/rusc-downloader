@@ -1,0 +1,57 @@
+# Lançamento: ao receber uma tag vX.Y.Z, gera o instalador e cria um RASCUNHO
+# de release. Nada fica público até alguém clicar em "Publish release".
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Gerar o rascunho do lançamento
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Conferir a tag
+        run: |
+          if (-not (Select-String -Path Cargo.toml -Pattern "^version = `"$($env:GITHUB_REF_NAME.Substring(1))`"$" -Quiet)) {
+            throw "A tag $env:GITHUB_REF_NAME não bate com a versão do Cargo.toml"
+          }
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # Sem cache de propósito: o que é publicado sai sempre de um build limpo.
+      - name: Gerar o instalador
+        run: ./installer/build.ps1
+
+      - name: Testar o instalador
+        run: ./installer/test.ps1
+
+      # Prova pública de que os arquivos saíram deste commit
+      # (gh attestation verify ARQUIVO -R Bacurovisk/rusc-downloader).
+      - name: Atestar a origem
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@v4
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winget
+          path: dist/winget/
+          if-no-files-found: error
+
+      - name: Criar o rascunho
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist -File | ForEach-Object FullName
+          gh release create $env:GITHUB_REF_NAME $files --draft --verify-tag --generate-notes --title "Rusc Downloader $($env:GITHUB_REF_NAME.Substring(1))"
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create falhou' }

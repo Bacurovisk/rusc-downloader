@@ -28,5 +28,15 @@ winreg = "0.56"
 base64 = "0.22"
 sha2 = "0.10"
 
+[build-dependencies]
+winresource.workspace = true
+
+# Aparece nas propriedades do .exe e no Gerenciador de Tarefas.
+[package.metadata.winresource]
+ProductName = "Rusc Downloader"
+FileDescription = "Rusc Downloader (ponte com o navegador)"
+OriginalFilename = "rusc-host.exe"
+LegalCopyright = "Rusc Downloader contributors, GPL-3.0-or-later"
+
 [lints]
 workspace = true

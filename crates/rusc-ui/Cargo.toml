@@ -20,7 +20,15 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync", 
 serde_json.workspace = true
 
 [build-dependencies]
+winresource.workspace = true
 slint-build = "1.19"
+
+# Aparece nas propriedades do .exe e no Gerenciador de Tarefas.
+[package.metadata.winresource]
+ProductName = "Rusc Downloader"
+FileDescription = "Rusc Downloader"
+OriginalFilename = "rusc-ui.exe"
+LegalCopyright = "Rusc Downloader contributors, GPL-3.0-or-later"
 
 [lints]
 workspace = true
