@@ -329,16 +329,12 @@ pub fn days_text(bits: u8) -> String {
 
 /// Rodapé em "Todas as filas": lembra das filas que mexem no PC ao terminar.
 fn all_summary(queues: &[QueueInfo]) -> String {
-    let actions: Vec<String> = queues
+    queues
         .iter()
         .filter(|q| q.on_finish != FinishAction::Nothing)
         .map(|q| format!("{}: {} ao terminar", q.name, finish::verb(q.on_finish)))
-        .collect();
-    if actions.is_empty() {
-        "Botão direito num download: ordem, fila e verificação".to_owned()
-    } else {
-        actions.join(" · ")
-    }
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Resumo da fila: "Até 2 por vez · seg a sex, 01:00–07:00 · aguardando o horário".
@@ -498,7 +494,7 @@ mod tests {
         let mut free = q.clone();
         free.schedule.enabled = false;
         assert_eq!(summary(&free), "Até 2 por vez · sem horário");
-        assert!(all_summary(&[q.clone(), free.clone()]).starts_with("Botão direito"));
+        assert_eq!(all_summary(&[q.clone(), free.clone()]), "");
         free.on_finish = FinishAction::Shutdown;
         assert_eq!(
             summary(&free),

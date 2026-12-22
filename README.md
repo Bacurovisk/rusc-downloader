@@ -485,9 +485,11 @@ Filas na janela:
 - **Nova fila** (`+`) e **Editar fila** (lápis, com uma fila selecionada) abrem um painel com nome, quantos downloads ao mesmo tempo,
   "Só baixar no horário" (início e fim digitados em qualquer minuto: `01:30`, `1:30`, `1h30`
   ou `0130`), os dias da semana e o que fazer com o PC
-  [ao terminar a fila](#ação-ao-terminar-uma-fila).
+  [ao terminar a fila](#ação-ao-terminar-uma-fila). O ícone **ⓘ** ao lado dos horários explica, ao parar
+  o mouse, os que passam da meia-noite.
   No mesmo painel fica **Excluir fila** (os downloads dela vão para a Principal).
 - **Iniciar agora** aparece quando a fila selecionada está aguardando o horário.
+- O ícone **ⓘ** no canto do rodapé lembra o que há no menu do botão direito.
 - Clique com o **botão direito** num download que está esperando para mudar a vez dele: **Baixar
   primeiro**, **Baixar antes**, **Baixar depois** ou **Baixar por último**. O lugar na lista não muda,
   só o número da vez. No mesmo menu ficam **Verificar com o Defender** (nos concluídos) e
