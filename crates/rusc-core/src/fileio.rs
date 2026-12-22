@@ -1,4 +1,4 @@
-//! Escrita posicional no arquivo pré-alocado e Mark-of-the-Web.
+//! Escrita posicional no arquivo pré-alocado e nomes de arquivo.
 
 use std::fs::File;
 use std::io;
@@ -70,41 +70,6 @@ pub fn unique_path_with(dir: &Path, file_name: &str, reserved: impl Fn(&str) -> 
         .expect("sequência infinita")
 }
 
-/// Grava o Mark-of-the-Web (stream alternativo `Zone.Identifier`, zona
-/// Internet) para o Windows/SmartScreen tratarem o arquivo como baixado.
-#[cfg(windows)]
-pub fn apply_mark_of_the_web(path: &Path, url: &str, referrer: Option<&str>) -> io::Result<()> {
-    let mut ads = path.as_os_str().to_owned();
-    ads.push(":Zone.Identifier");
-    std::fs::write(PathBuf::from(ads), zone_identifier(url, referrer))
-}
-
-#[cfg(not(windows))]
-pub fn apply_mark_of_the_web(_path: &Path, _url: &str, _referrer: Option<&str>) -> io::Result<()> {
-    Ok(())
-}
-
-/// Conteúdo do `Zone.Identifier`. Remove usuário/senha das URLs.
-pub fn zone_identifier(url: &str, referrer: Option<&str>) -> String {
-    fn clean(u: &str) -> Option<String> {
-        let mut u = reqwest::Url::parse(u).ok()?;
-        if !matches!(u.scheme(), "http" | "https") {
-            return None;
-        }
-        let _ = u.set_username("");
-        let _ = u.set_password(None);
-        Some(u.to_string())
-    }
-    let mut s = String::from("[ZoneTransfer]\r\nZoneId=3\r\n");
-    if let Some(r) = referrer.and_then(clean) {
-        s.push_str(&format!("ReferrerUrl={r}\r\n"));
-    }
-    if let Some(h) = clean(url) {
-        s.push_str(&format!("HostUrl={h}\r\n"));
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,17 +111,5 @@ mod tests {
             unique_path(dir.path(), "LEIAME"),
             dir.path().join("LEIAME (1)")
         );
-    }
-
-    #[test]
-    fn zone_identifier_strips_credentials() {
-        let z = zone_identifier(
-            "https://user:pw@ex.com/a.zip",
-            Some("https://ex.com/pagina"),
-        );
-        assert!(z.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"));
-        assert!(z.contains("HostUrl=https://ex.com/a.zip\r\n"));
-        assert!(z.contains("ReferrerUrl=https://ex.com/pagina\r\n"));
-        assert!(!z.contains("pw"));
     }
 }

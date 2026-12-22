@@ -149,6 +149,27 @@ pub struct ToolsInfo {
     pub error: Option<String>,
 }
 
+/// Verificação de um arquivo concluído com o Microsoft Defender.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ScanState {
+    /// Esperando a vez ou sendo verificado.
+    Scanning,
+    Clean,
+    /// Ameaça encontrada; o arquivo continua no lugar.
+    Threat {
+        /// Nome dado pelo Defender, se ele informou.
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// O antivírus tirou o arquivo do lugar durante a verificação.
+    Removed,
+    /// Não deu para verificar.
+    Failed {
+        reason: String,
+    },
+}
+
 /// Estado de um download como visto pelos clientes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadInfo {
@@ -181,6 +202,9 @@ pub struct DownloadInfo {
     /// Vídeo baixado pelo yt-dlp nesta qualidade (`None` = arquivo comum).
     #[serde(default)]
     pub video: Option<VideoQuality>,
+    /// Verificação com o Defender (`None` = não foi pedida).
+    #[serde(default)]
+    pub scan: Option<ScanState>,
 }
 
 /// Pedido para adicionar um download.
@@ -359,6 +383,9 @@ pub struct Settings {
     /// Qualidade dos vídeos quando o pedido não especifica.
     #[serde(default)]
     pub video_quality: VideoQuality,
+    /// Verificar cada download concluído com o Microsoft Defender.
+    #[serde(default)]
+    pub defender_scan: bool,
 }
 
 fn yes() -> bool {
@@ -382,6 +409,8 @@ pub struct SettingsPatch {
     pub clipboard_monitor: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_quality: Option<VideoQuality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defender_scan: Option<bool>,
 }
 
 /// Pedido de um cliente. Formato JSON:
@@ -440,6 +469,12 @@ pub enum Request {
         id: DownloadId,
         to: MoveTo,
     },
+    /// Verifica agora um download concluído com o Microsoft Defender.
+    Scan {
+        id: DownloadId,
+    },
+    /// Dá para verificar com o Defender neste PC?
+    GetAntivirus,
     /// Situação dos componentes de vídeo (yt-dlp, ffmpeg, Deno).
     GetTools,
     /// Baixa do GitHub oficial os componentes que faltam. Só a pedido do usuário.
@@ -474,6 +509,10 @@ pub enum ResponseData {
     Queue(QueueInfo),
     Queues(Vec<QueueInfo>),
     Tools(ToolsInfo),
+    Antivirus {
+        /// Antivírus que está no lugar do Defender. `None` = o Defender pode ser usado.
+        replacing_defender: Option<String>,
+    },
     Ok,
 }
 
@@ -756,6 +795,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.video_quality, VideoQuality::P1080);
+    }
+
+    #[test]
+    fn scan_json() {
+        for (state, json) in [
+            (ScanState::Clean, r#"{"state":"clean"}"#),
+            (
+                ScanState::Threat {
+                    name: Some("Virus:Win32/X".into()),
+                },
+                r#"{"state":"threat","name":"Virus:Win32/X"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&state).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ScanState>(json).unwrap(), state);
+        }
+        // Configurações antigas: desligado.
+        let s: Settings = serde_json::from_str(
+            r#"{"download_dir":"d","max_concurrent":3,"default_connections":8,"speed_limit":0}"#,
+        )
+        .unwrap();
+        assert!(!s.defender_scan);
     }
 
     #[test]

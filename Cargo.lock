@@ -4302,6 +4302,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
  "zip",
@@ -4336,7 +4337,9 @@ name = "rusc-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "rusc-ipc",
+ "serde_json",
  "slint",
  "slint-build",
  "tokio",

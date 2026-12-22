@@ -3,15 +3,99 @@
 
 import { Button, CheckBox, ComboBox, Palette, LineEdit, ListView, ProgressIndicator, SpinBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
 
+// Texto que aparece ao parar o mouse. Texto puro: o modo `text` do Tooltip
+// interpreta markdown, e nomes de arquivo têm _ e *.
+component TipText inherits Rectangle {
+    in property <string> text;
+    background: Palette.alternate-background;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    VerticalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+        }
+    }
+}
+
+// Botão só com ícone; o nome da ação aparece ao parar o mouse e para leitores de tela.
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    callback clicked;
+    width: 40px;
+    height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    Button {
+        width: 100%;
+        height: 100%;
+        icon: root.icon;
+        icon-size: 16px;
+        colorize-icon: true;
+        primary: root.primary;
+        enabled: root.enabled;
+        accessible-label: root.tip;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Tooltip {
+        TipText {
+            text: root.tip;
+        }
+    }
+}
+
+// Linha da tela de configurações: nome à esquerda, controle à direita.
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    height: 32px;
+    spacing: 8px;
+
+    Text {
+        text: root.label;
+        vertical-alignment: center;
+    }
+
+    Text {
+        text: root.note;
+        color: #808080;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+
+    @children
+}
+
 export struct DownloadItem {
     id: int,
     name: string,
     detail: string,
+    // Quando foi adicionado.
+    date: string,
     progress: float,
+    // Esperando a vez: dá para mudar a ordem.
+    queued: bool,
     can-pause: bool,
     can-resume: bool,
-    failed: bool,
+    // Detalhes em vermelho: falhou ou o Defender encontrou uma ameaça.
+    alert: bool,
     completed: bool,
+    can-open: bool,
+    can-scan: bool,
     // Caminho completo do arquivo final (para "Abrir" e "Abrir pasta").
     path: string,
     queue-id: int,
@@ -41,16 +125,23 @@ export component MainWindow inherits Window {
     preferred-width: 820px;
     preferred-height: 520px;
     min-width: 560px;
-    min-height: 320px;
+    min-height: 380px;
 
     in property <[DownloadItem]> downloads;
+    // Avisos e erros do rodapé (vazio = tudo bem: aparece o resumo da fila).
     in property <string> status-text: "Conectando ao núcleo...";
+    // Tela de configurações no lugar da lista.
+    in-out property <bool> show-settings;
     in-out property <string> new-url;
     in-out property <int> speed-limit-kib;
     // Máximo de downloads ao mesmo tempo somando todas as filas (0 = sem limite).
     in-out property <int> max-total;
     // Oferecer links de arquivo copiados para a área de transferência.
     in-out property <bool> clipboard-monitor: true;
+    // Verificar cada download concluído com o Microsoft Defender.
+    in-out property <bool> defender-scan;
+    // Antivírus que está no lugar do Defender (vazio = o Defender pode ser usado).
+    in property <string> other-antivirus;
     // Link copiado à espera de "Adicionar" ou "Ignorar" (vazio = nenhum).
     in property <string> offer-url;
     in property <string> offer-name;
@@ -90,13 +181,16 @@ export component MainWindow inherits Window {
     callback dismiss-tools();
     callback update-tools();
     callback set-clipboard-monitor(bool);
+    callback set-defender-scan(bool);
+    callback scan(int);
     callback accept-offer(int);
     callback dismiss-offer();
     callback pause(int);
     callback resume(int);
     callback remove(int);
     callback refresh-url(int, string);
-    callback apply-limits(int, int);
+    // Velocidade (KiB/s) e simultâneos mudaram na tela de configurações.
+    callback limits-edited();
     callback open-file(string);
     callback open-folder(string);
     callback queue-selected(int);
@@ -106,12 +200,8 @@ export component MainWindow inherits Window {
     callback delete-queue(int);
     callback start-queue-now();
     callback move-to-queue(int, int);
-    // 0 = topo, 1 = subir, 2 = descer, 3 = fim.
+    // Vez na fila: 0 = primeiro, 1 = antes, 2 = depois, 3 = último.
     callback reorder(int, int);
-
-    // Botões da lista: todos com a mesma largura, para as colunas ficarem alinhadas.
-    private property <length> action-width: 112px;
-    private property <length> action-spacing: 6px;
 
     VerticalBox {
         HorizontalBox {
@@ -120,6 +210,7 @@ export component MainWindow inherits Window {
                 placeholder-text: "Cole o link do arquivo ou do vídeo e tecle Enter";
                 text <=> root.new-url;
                 accepted(text) => {
+                    root.show-settings = false;
                     root.add-url(text, root.add-mode);
                 }
             }
@@ -135,15 +226,18 @@ export component MainWindow inherits Window {
                 text: "Adicionar";
                 primary: true;
                 clicked => {
+                    root.show-settings = false;
                     root.add-url(root.new-url, root.add-mode);
                 }
             }
 
-            CheckBox {
-                text: "Capturar links copiados";
-                checked <=> root.clipboard-monitor;
-                toggled => {
-                    root.set-clipboard-monitor(self.checked);
+            IconButton {
+                icon: @image-url("icons/settings.svg");
+                tip: root.show-settings ? "Voltar à lista" : "Configurações";
+                primary: root.show-settings;
+                clicked => {
+                    root.editing-queue = false;
+                    root.show-settings = !root.show-settings;
                 }
             }
         }
@@ -250,45 +344,289 @@ export component MainWindow inherits Window {
             }
         }
 
-        HorizontalBox {
-            padding: 0px;
-            ComboBox {
-                width: 200px;
-                model: root.queue-choices;
-                current-index <=> root.queue-index;
-                selected => {
-                    root.queue-selected(self.current-index);
+        // A lista e a tela de configurações ocupam o mesmo espaço.
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+
+            ListView {
+                width: 100%;
+                height: 100%;
+                // Escondida (e não removida) para a rolagem ficar onde estava.
+                visible: !root.show-settings;
+                for item in root.downloads: Rectangle {
+                    height: 50px;
+
+                    // Linha fina entre os downloads.
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: #88888840;
+                    }
+
+                    // Clique com o botão direito: mudar a vez ou a fila.
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: "Baixar primeiro";
+                                enabled: item.queued;
+                                activated => {
+                                    root.reorder(item.id, 0);
+                                }
+                            }
+
+                            MenuItem {
+                                title: "Baixar antes";
+                                enabled: item.queued;
+                                activated => {
+                                    root.reorder(item.id, 1);
+                                }
+                            }
+
+                            MenuItem {
+                                title: "Baixar depois";
+                                enabled: item.queued;
+                                activated => {
+                                    root.reorder(item.id, 2);
+                                }
+                            }
+
+                            MenuItem {
+                                title: "Baixar por último";
+                                enabled: item.queued;
+                                activated => {
+                                    root.reorder(item.id, 3);
+                                }
+                            }
+
+                            MenuSeparator { }
+
+                            MenuItem {
+                                title: "Verificar com o Defender";
+                                enabled: item.can-scan && root.other-antivirus == "";
+                                activated => {
+                                    root.scan(item.id);
+                                }
+                            }
+
+                            MenuSeparator { }
+
+                            Menu {
+                                title: "Mover para a fila";
+                                for q in root.queues: MenuItem {
+                                    title: q.name;
+                                    enabled: q.id != item.queue-id;
+                                    activated => {
+                                        root.move-to-queue(item.id, q.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        // Espaço para a barra de rolagem.
+                        padding-right: 14px;
+                        spacing: 12px;
+
+                        // Coluna do nome: fica com todo o espaço que sobra, igual em
+                        // todas as linhas (as ações têm largura fixa).
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            alignment: center;
+
+                            // Nome longo é cortado com reticências; o tooltip mostra o nome inteiro.
+                            Rectangle {
+                                height: name-text.preferred-height;
+
+                                name-text := Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: item.name;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+
+                                Tooltip {
+                                    TipText {
+                                        text: item.name;
+                                    }
+                                }
+                            }
+
+                            // Num download concluído a barra não diz nada.
+                            if !item.completed: ProgressIndicator {
+                                progress: item.progress;
+                                height: 4px;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: item.detail;
+                                    font-size: 11px;
+                                    color: item.alert ? #e5484d : #808080;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: item.date;
+                                    font-size: 11px;
+                                    color: #808080;
+                                    horizontal-stretch: 0;
+                                }
+                            }
+                        }
+
+                        // Coluna de ações: largura fixa (cabem 3 botões), encostados à direita.
+                        VerticalLayout {
+                            width: 3 * 40px + 2 * 4px;
+                            horizontal-stretch: 0;
+                            alignment: center;
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: end;
+
+                                if item.can-open: IconButton {
+                                    icon: @image-url("icons/open.svg");
+                                    tip: "Abrir";
+                                    clicked => {
+                                        root.open-file(item.path);
+                                    }
+                                }
+
+                                if item.completed: IconButton {
+                                    icon: @image-url("icons/folder.svg");
+                                    tip: "Abrir pasta";
+                                    clicked => {
+                                        root.open-folder(item.path);
+                                    }
+                                }
+
+                                // Usa o link colado no campo de cima para retomar um link expirado.
+                                if item.can-resume: IconButton {
+                                    icon: @image-url("icons/link.svg");
+                                    tip: "Atualizar link";
+                                    clicked => {
+                                        root.refresh-url(item.id, root.new-url);
+                                    }
+                                }
+
+                                if !item.completed: IconButton {
+                                    icon: item.can-pause ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                    tip: item.can-pause ? "Pausar" : "Retomar";
+                                    enabled: item.can-pause || item.can-resume;
+                                    clicked => {
+                                        if (item.can-pause) {
+                                            root.pause(item.id);
+                                        } else {
+                                            root.resume(item.id);
+                                        }
+                                    }
+                                }
+
+                                IconButton {
+                                    icon: @image-url("icons/remove.svg");
+                                    tip: "Remover da lista";
+                                    clicked => {
+                                        root.remove(item.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            Button {
-                text: "Nova fila";
-                clicked => {
-                    root.new-queue();
-                }
-            }
+            // Tela de configurações: cada mudança vale na hora.
+            if root.show-settings: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 4px;
+                alignment: start;
 
-            Button {
-                text: "Editar fila";
-                enabled: root.queue-index > 0;
-                clicked => {
-                    root.edit-queue();
+                SettingRow {
+                    label: "Velocidade máxima (KiB/s)";
+                    note: "0 = sem limite";
+                    SpinBox {
+                        width: 170px;
+                        minimum: 0;
+                        maximum: 1000000;
+                        value <=> root.speed-limit-kib;
+                        edited => {
+                            root.limits-edited();
+                        }
+                    }
                 }
-            }
 
-            if root.can-start-queue-now: Button {
-                text: "Iniciar agora";
-                clicked => {
-                    root.start-queue-now();
+                SettingRow {
+                    label: "Downloads ao mesmo tempo";
+                    note: "somando todas as filas; 0 = sem limite";
+                    SpinBox {
+                        width: 170px;
+                        minimum: 0;
+                        maximum: 100;
+                        value <=> root.max-total;
+                        edited => {
+                            root.limits-edited();
+                        }
+                    }
                 }
-            }
 
-            Text {
-                text: root.queue-summary;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-                color: #808080;
+                SettingRow {
+                    label: "Qualidade padrão dos vídeos";
+                    ComboBox {
+                        width: 170px;
+                        model: ["Melhor", "Até 1080p", "Até 720p", "Até 480p", "Só áudio (MP3)"];
+                        current-index <=> root.video-quality;
+                        selected => {
+                            root.set-video-quality(self.current-index);
+                        }
+                    }
+                }
+
+                if root.ytdlp-text != "": SettingRow {
+                    label: "Componentes de vídeo";
+                    note: root.ytdlp-text;
+                    Button {
+                        width: 170px;
+                        text: "Procurar atualizações";
+                        enabled: !root.tools-installing && !root.tools-checking;
+                        clicked => {
+                            root.update-tools();
+                        }
+                    }
+                }
+
+                CheckBox {
+                    height: 32px;
+                    text: "Capturar links copiados";
+                    checked <=> root.clipboard-monitor;
+                    toggled => {
+                        root.set-clipboard-monitor(self.checked);
+                    }
+                }
+
+                if root.other-antivirus == "": CheckBox {
+                    height: 32px;
+                    text: "Verificar downloads com o Microsoft Defender";
+                    checked <=> root.defender-scan;
+                    toggled => {
+                        root.set-defender-scan(self.checked);
+                    }
+                }
+
+                if root.other-antivirus != "": SettingRow {
+                    label: "Antivírus ativo: " + root.other-antivirus;
+                    note: "verificação com o Defender indisponível";
+                }
             }
         }
 
@@ -409,252 +747,45 @@ export component MainWindow inherits Window {
             }
         }
 
-        ListView {
-            for item in root.downloads: Rectangle {
-                height: 72px;
-                border-width: 1px;
-                border-color: #88888840;
-                border-radius: 4px;
-
-                // Clique com o botão direito: mudar a ordem ou a fila.
-                ContextMenuArea {
-                    Menu {
-                        MenuItem {
-                            title: "Mover para o topo";
-                            enabled: !item.completed;
-                            activated => {
-                                root.reorder(item.id, 0);
-                            }
-                        }
-
-                        MenuItem {
-                            title: "Subir";
-                            enabled: !item.completed;
-                            activated => {
-                                root.reorder(item.id, 1);
-                            }
-                        }
-
-                        MenuItem {
-                            title: "Descer";
-                            enabled: !item.completed;
-                            activated => {
-                                root.reorder(item.id, 2);
-                            }
-                        }
-
-                        MenuItem {
-                            title: "Mover para o fim";
-                            enabled: !item.completed;
-                            activated => {
-                                root.reorder(item.id, 3);
-                            }
-                        }
-
-                        MenuSeparator { }
-
-                        Menu {
-                            title: "Mover para a fila";
-                            for q in root.queues: MenuItem {
-                                title: q.name;
-                                enabled: q.id != item.queue-id;
-                                activated => {
-                                    root.move-to-queue(item.id, q.id);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalBox {
-                    // Coluna do nome e da barra: fica com todo o espaço que sobra,
-                    // igual em todas as linhas (as ações têm largura fixa).
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        alignment: center;
-
-                        // Nome longo é cortado com reticências; o tooltip mostra o nome inteiro.
-                        Rectangle {
-                            height: name-text.preferred-height;
-
-                            name-text := Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: item.name;
-                                font-weight: 700;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-
-                            // Conteúdo próprio (texto puro): o modo `text` do Tooltip
-                            // interpreta markdown, e nomes de arquivo têm _ e *.
-                            Tooltip {
-                                Rectangle {
-                                    background: Palette.alternate-background;
-                                    border-radius: 4px;
-                                    border-width: 1px;
-                                    border-color: Palette.border;
-
-                                    VerticalLayout {
-                                        padding-left: 9px;
-                                        padding-right: 9px;
-                                        padding-top: 6px;
-                                        padding-bottom: 6px;
-                                        Text {
-                                            text: item.name;
-                                            color: Palette.foreground;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        ProgressIndicator {
-                            progress: item.progress;
-                            height: 6px;
-                        }
-
-                        Text {
-                            text: item.detail;
-                            font-size: 11px;
-                            color: item.failed ? #c62828 : #808080;
-                            overflow: elide;
-                        }
-                    }
-
-                    // Coluna de ações: largura fixa (cabem 3 botões), botões encostados à direita.
-                    HorizontalLayout {
-                        width: 3 * root.action-width + 2 * root.action-spacing;
-                        horizontal-stretch: 0;
-                        spacing: root.action-spacing;
-                        alignment: end;
-
-                        if item.completed: Button {
-                            width: root.action-width;
-                            height: 32px;
-                            text: "Abrir";
-                            clicked => {
-                                root.open-file(item.path);
-                            }
-                        }
-
-                        if item.completed: Button {
-                            width: root.action-width;
-                            height: 32px;
-                            text: "Abrir pasta";
-                            clicked => {
-                                root.open-folder(item.path);
-                            }
-                        }
-
-                        if !item.completed: Button {
-                            width: root.action-width;
-                            height: 32px;
-                            text: item.can-pause ? "Pausar" : "Retomar";
-                            enabled: item.can-pause || item.can-resume;
-                            clicked => {
-                                if (item.can-pause) {
-                                    root.pause(item.id);
-                                } else {
-                                    root.resume(item.id);
-                                }
-                            }
-                        }
-
-                        // Usa o link colado no campo de cima para retomar um link expirado.
-                        if item.can-resume: Button {
-                            width: root.action-width;
-                            height: 32px;
-                            text: "Atualizar link";
-                            clicked => {
-                                root.refresh-url(item.id, root.new-url);
-                            }
-                        }
-
-                        Button {
-                            width: root.action-width;
-                            height: 32px;
-                            text: "Remover";
-                            clicked => {
-                                root.remove(item.id);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         HorizontalBox {
             padding: 0px;
-            Text {
-                text: "Qualidade padrão dos vídeos:";
-                vertical-alignment: center;
-            }
-
             ComboBox {
                 width: 170px;
-                model: ["Melhor", "Até 1080p", "Até 720p", "Até 480p", "Só áudio (MP3)"];
-                current-index <=> root.video-quality;
+                model: root.queue-choices;
+                current-index <=> root.queue-index;
                 selected => {
-                    root.set-video-quality(self.current-index);
+                    root.show-settings = false;
+                    root.queue-selected(self.current-index);
                 }
             }
 
-            Text {
-                text: root.ytdlp-text;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-                color: #808080;
-            }
-
-            if root.ytdlp-text != "": Button {
-                text: "Procurar atualizações";
-                enabled: !root.tools-installing && !root.tools-checking;
+            IconButton {
+                icon: @image-url("icons/add.svg");
+                tip: "Nova fila";
                 clicked => {
-                    root.update-tools();
+                    root.show-settings = false;
+                    root.new-queue();
                 }
             }
-        }
 
-        HorizontalBox {
-            padding: 0px;
-            Text {
-                text: "Velocidade máx. KiB/s:";
-                vertical-alignment: center;
-            }
-
-            SpinBox {
-                minimum: 0;
-                maximum: 1000000;
-                value <=> root.speed-limit-kib;
-                width: 120px;
-            }
-
-            Text {
-                text: "Máx. simultâneos (todas as filas):";
-                vertical-alignment: center;
-            }
-
-            SpinBox {
-                minimum: 0;
-                maximum: 100;
-                value <=> root.max-total;
-                width: 90px;
-            }
-
-            Button {
-                text: "Aplicar";
+            if root.queue-index > 0: IconButton {
+                icon: @image-url("icons/edit.svg");
+                tip: "Editar fila";
                 clicked => {
-                    root.apply-limits(root.speed-limit-kib, root.max-total);
+                    root.show-settings = false;
+                    root.edit-queue();
+                }
+            }
+
+            if root.can-start-queue-now: Button {
+                text: "Iniciar agora";
+                clicked => {
+                    root.start-queue-now();
                 }
             }
 
             Text {
-                text: root.status-text;
-                horizontal-alignment: right;
+                text: root.status-text != "" ? root.status-text : root.queue-summary;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;

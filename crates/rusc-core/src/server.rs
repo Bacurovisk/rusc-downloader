@@ -177,6 +177,10 @@ async fn dispatch(
                 ResponseData::Download(engine.move_to_queue(id, queue_id).await?)
             }
             Request::Reorder { id, to } => ResponseData::Download(engine.reorder(id, to)?),
+            Request::Scan { id } => ResponseData::Download(engine.scan(id)?),
+            Request::GetAntivirus => ResponseData::Antivirus {
+                replacing_defender: engine.replacing_defender().await,
+            },
             Request::GetTools => ResponseData::Tools(engine.tools_info().await),
             Request::InstallTools => ResponseData::Tools(engine.install_tools()?),
             Request::UpdateTools => ResponseData::Tools(engine.update_tools()?),

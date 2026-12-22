@@ -12,7 +12,9 @@
 //! 4. A cada poucos segundos os dados são sincronizados no disco e só então
 //!    o progresso de cada segmento é salvo no banco (checkpoint).
 //! 5. Ao terminar, o `.rusc-part` é renomeado (operação instantânea, sem
-//!    copiar nem montar partes) e recebe o Mark-of-the-Web.
+//!    copiar nem montar partes) e recebe o Mark-of-the-Web (ver [`crate::mark`]).
+//! 6. Se o usuário quiser, o arquivo pronto é verificado com o Microsoft
+//!    Defender (ver [`crate::defender`]), um de cada vez.
 //!
 //! Vídeos (yt-dlp) seguem a mesma fila, mas quem transfere é o processo externo
 //! (ver [`crate::video`]); só começam quando os componentes existem.
@@ -22,8 +24,8 @@ use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
 use rusc_ipc::{
     AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, QueueInfo, Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo, UpdateCheck,
-    VideoQuality,
+    QueueId, QueueInfo, ScanState, Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo,
+    UpdateCheck, VideoQuality,
 };
 use std::collections::HashMap;
 use std::fs::File;
@@ -36,9 +38,12 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::antivirus;
 use crate::clipboard;
+use crate::defender;
 use crate::fileio;
 use crate::http;
+use crate::mark;
 use crate::ratelimit::RateLimiter;
 use crate::segment::{self, Segment};
 use crate::store::{DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store};
@@ -131,6 +136,10 @@ struct Inner {
     /// Oferta à espera da janela que está abrindo (entregue no `Hello` dela).
     pending_offer: Mutex<Option<(Instant, Event)>>,
     tools: Mutex<ToolsState>,
+    /// `MpCmdRun.exe` a usar no lugar do que está instalado (testes).
+    defender: Mutex<Option<PathBuf>>,
+    /// Uma verificação por vez: o Defender já usa bastante disco e CPU.
+    scanning: tokio::sync::Mutex<()>,
 }
 
 /// Componentes de vídeo e o que se sabe deles.
@@ -202,6 +211,7 @@ impl Engine {
             max_total: 0,
             clipboard_monitor: true,
             video_quality: VideoQuality::default(),
+            defender_scan: false,
         }
     }
 
@@ -232,6 +242,8 @@ impl Engine {
                     installing: None,
                     error: None,
                 }),
+                defender: Mutex::new(None),
+                scanning: tokio::sync::Mutex::new(()),
             }),
         })
     }
@@ -241,6 +253,13 @@ impl Engine {
         let n = self.inner.store.recover_interrupted()?;
         if n > 0 {
             info!("{n} download(s) interrompido(s) voltaram para a fila");
+        }
+        self.inner.store.clear_failed_scans()?;
+        // Verificações que o encerramento interrompeu.
+        for row in self.inner.store.list()? {
+            if row.scan == Some(ScanState::Scanning) {
+                self.inner.spawn_scan(row.id);
+            }
         }
         self.inner.refresh_gates();
         self.inner.schedule();
@@ -260,6 +279,32 @@ impl Engine {
             }
         });
         Ok(())
+    }
+
+    /// Usa outro programa no lugar do `MpCmdRun.exe` (para testes).
+    #[doc(hidden)]
+    pub fn set_defender(&self, exe: PathBuf) {
+        *lock(&self.inner.defender) = Some(exe);
+    }
+
+    /// Antivírus que está no lugar do Defender, se houver.
+    pub async fn replacing_defender(&self) -> Option<String> {
+        self.inner.replacing_defender().await
+    }
+
+    /// Verifica um download concluído com o Defender, em segundo plano. O
+    /// resultado chega em [`Event::DownloadUpdated`].
+    pub fn scan(&self, id: DownloadId) -> Result<DownloadInfo> {
+        let row = self.inner.row(id)?;
+        if row.status != DownloadStatus::Completed {
+            bail!("só dá para verificar downloads concluídos");
+        }
+        if row.scan != Some(ScanState::Scanning) {
+            self.inner.store.set_scan(id, &ScanState::Scanning)?;
+            self.inner.emit_update(id);
+            self.inner.spawn_scan(id);
+        }
+        self.get(id)
     }
 
     /// Troca o relógio usado pelo agendador (para testes).
@@ -904,6 +949,9 @@ impl Engine {
             if let Some(q) = patch.video_quality {
                 s.video_quality = q;
             }
+            if let Some(on) = patch.defender_scan {
+                s.defender_scan = on;
+            }
             s.clone()
         };
         self.inner.store.save_settings(&new)?;
@@ -1074,6 +1122,51 @@ impl Inner {
             }
             self.schedule();
         }
+    }
+
+    /// Verifica o arquivo (já marcado como `Scanning`) quando chegar a vez dele.
+    fn spawn_scan(self: &Arc<Self>, id: DownloadId) {
+        let inner = self.clone();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                // Continua marcado: a verificação recomeça na próxima abertura.
+                _ = inner.stop.cancelled() => return,
+                r = inner.scan_file(id) => r,
+            };
+            let saved = result.and_then(|state| match state {
+                Some(s) => inner.store.set_scan(id, &s),
+                None => Ok(()),
+            });
+            if let Err(e) = saved {
+                warn!("falha na verificação de {id}: {e:#}");
+            }
+            inner.emit_update(id);
+        });
+    }
+
+    async fn replacing_defender(&self) -> Option<String> {
+        if lock(&self.defender).is_some() {
+            return None;
+        }
+        antivirus::replacing_defender().await
+    }
+
+    /// `None` se o download saiu da lista enquanto esperava.
+    async fn scan_file(&self, id: DownloadId) -> Result<Option<ScanState>> {
+        let _turn = self.scanning.lock().await;
+        let Some(row) = self.store.get(id)? else {
+            return Ok(None);
+        };
+        if let Some(other) = self.replacing_defender().await {
+            return Ok(Some(ScanState::Failed {
+                reason: format!("o Defender está desligado; quem protege este PC é o {other}"),
+            }));
+        }
+        let path = std::path::absolute(Path::new(&row.dir).join(&row.file_name))?;
+        let exe = lock(&self.defender).clone().or_else(defender::find);
+        let state = defender::scan(exe.as_deref(), &path).await;
+        info!("verificação de {id} com o Defender: {state:?}");
+        Ok(Some(state))
     }
 
     fn queue_row(&self, id: QueueId) -> Result<QueueRow> {
@@ -1315,11 +1408,19 @@ impl Inner {
 async fn run(inner: Arc<Inner>, id: DownloadId, cancel: CancellationToken, live: Arc<Live>) {
     let result = download(&inner, id, &cancel, &live).await;
     live.speed.store(0, Ordering::Relaxed);
+    // Com outro antivírus no lugar do Defender, não há o que pedir a ele.
+    let wanted = matches!(result, Ok(true)) && lock(&inner.settings).defender_scan;
+    let scan = wanted && inner.replacing_defender().await.is_none();
     match result {
         Ok(true) => {
             info!("download {id} concluído");
             if let Err(e) = inner.store.set_status(id, DownloadStatus::Completed, None) {
                 warn!("falha ao salvar conclusão de {id}: {e:#}");
+            } else if scan {
+                match inner.store.set_scan(id, &ScanState::Scanning) {
+                    Ok(()) => inner.spawn_scan(id),
+                    Err(e) => warn!("falha ao pedir a verificação de {id}: {e:#}"),
+                }
             }
         }
         Ok(false) => debug!("download {id} parado"),
@@ -1638,16 +1739,14 @@ async fn download_video(
     live.downloaded.store(size, Ordering::Relaxed);
     live.total.store(size, Ordering::Relaxed);
     inner.store.clear_cookies(id)?;
-    let (url, work) = (row.url.clone(), job.work_dir);
+    let work = job.work_dir;
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = fileio::apply_mark_of_the_web(&target, &url, None) {
-            warn!("não foi possível gravar o Mark-of-the-Web: {e}");
-        }
         if let Err(e) = tools::remove_dir(&work) {
             warn!("não foi possível apagar {}: {e}", work.display());
         }
     })
     .await?;
+    mark_file(row, target).await?;
     Ok(true)
 }
 
@@ -1720,16 +1819,25 @@ async fn finalize(inner: &Inner, row: &DownloadRow) -> Result<()> {
             inner.store.set_file_name(row.id, &name)?;
         }
     }
-    let (url, referrer, path) = (row.url.clone(), row.referrer.clone(), target.clone());
-    let motw = tokio::task::spawn_blocking(move || {
-        fileio::apply_mark_of_the_web(&path, &url, referrer.as_deref())
-    })
-    .await?;
-    if let Err(e) = motw {
-        // Ex.: pendrive FAT32 não tem streams alternativos.
-        warn!("não foi possível gravar o Mark-of-the-Web: {e}");
-    }
-    Ok(())
+    mark_file(row, target).await
+}
+
+/// Registra a origem do arquivo pronto. É erro só quando o Windows (ou o
+/// antivírus) apagou o arquivo; sem a marca, o download continua válido.
+async fn mark_file(row: &DownloadRow, path: PathBuf) -> Result<()> {
+    let (url, referrer) = (row.url.clone(), row.referrer.clone());
+    tokio::task::spawn_blocking(
+        move || match mark::apply(&path, &url, referrer.as_deref()) {
+            Ok(()) => Ok(()),
+            Err(mark::Error::Blocked(why)) => bail!("{why}"),
+            // Ex.: pendrive FAT32 não tem streams alternativos.
+            Err(mark::Error::Io(e)) => {
+                warn!("não foi possível gravar o Mark-of-the-Web: {e}");
+                Ok(())
+            }
+        },
+    )
+    .await?
 }
 
 /// Dados compartilhados pelas conexões de um download.

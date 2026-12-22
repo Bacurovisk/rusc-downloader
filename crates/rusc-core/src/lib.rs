@@ -1,5 +1,6 @@
 //! Núcleo do Rusc Downloader.
 //!
+//! * [`antivirus`]: qual antivírus está ativo no PC.
 //! * [`clipboard`]: decide se um texto copiado é um link de arquivo a oferecer.
 //! * [`engine::Engine`]: fila, agendamento e execução dos downloads.
 //! * [`store::Store`]: estado persistente em SQLite (modo WAL).
@@ -7,15 +8,21 @@
 //! * [`ratelimit::RateLimiter`]: limite global de velocidade.
 //! * [`server`]: atende clientes (interface, extensão) pelo protocolo `rusc-ipc`.
 //! * [`video`]: vídeos pelo yt-dlp; [`tools`]: obtém o yt-dlp, o ffmpeg e o Deno.
+//! * [`mark`]: Mark-of-the-Web; [`defender`]: verificação com o Microsoft Defender.
 //! * [`proc`]: programas externos sem console e sem deixar órfãos.
 //! * [`window`]: abre ou traz para a frente a janela (`rusc-ui`).
 //! * [`icon`]: ícone da bandeja desenhado em código.
 
+pub mod antivirus;
 pub mod clipboard;
+#[cfg(windows)]
+mod com;
+pub mod defender;
 pub mod engine;
 pub mod fileio;
 pub mod http;
 pub mod icon;
+pub mod mark;
 pub mod proc;
 pub mod ratelimit;
 pub mod segment;

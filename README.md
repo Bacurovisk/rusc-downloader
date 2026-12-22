@@ -24,7 +24,8 @@ Leve no uso de memória, com interface simples e direta.
 | Agendador por fila (horário de início e fim, dias da semana, "Iniciar agora") | ✅ |
 | Limite global de velocidade | ✅ |
 | "Atualizar link" para retomar links expirados | ✅ |
-| Mark-of-the-Web nos arquivos baixados | ✅ |
+| Mark-of-the-Web nos arquivos baixados, pela API oficial do Windows (`IAttachmentExecute`) | ✅ |
+| Verificação com o Microsoft Defender: automática ao concluir (opcional) ou avulsa, com o resultado na lista | ✅ |
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 | Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
@@ -36,7 +37,6 @@ Leve no uso de memória, com interface simples e direta.
 - Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
 - Vídeos: listas de reprodução inteiras e sites que exigem login
 - Ação ao terminar uma fila (desligar ou suspender o PC)
-- Scan opcional com o Microsoft Defender
 - Plugins isolados (Lua/WASM)
 - Instalação via winget, Scoop e GitHub Releases, com builds reproduzíveis
 
@@ -75,8 +75,9 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão em `ext
 4. A cada ~3 s os dados são sincronizados no disco (`fsync`) e **só depois** o progresso é salvo
    no banco. Se o PC desligar, no máximo alguns segundos são baixados de novo.
 5. Nas retomadas, o `If-Range` com o ETag garante que versões diferentes do arquivo não se misturem.
-6. No fim, o `.rusc-part` é apenas renomeado (instantâneo) e recebe o Mark-of-the-Web
-   (`Zone.Identifier`), para o Windows/SmartScreen saber que ele veio da internet.
+6. No fim, o `.rusc-part` é apenas renomeado (instantâneo) e recebe o Mark-of-the-Web, para o
+   Windows/SmartScreen saber que ele veio da internet (veja
+   [Segurança dos arquivos baixados](#segurança-dos-arquivos-baixados)).
 
 O HTTP/2 está desativado de propósito: nele todas as "conexões" seriam multiplexadas numa
 só conexão TCP, anulando o ganho do multi-conexão.
@@ -85,8 +86,9 @@ só conexão TCP, anulando o ganho do multi-conexão.
 
 - Sempre existe a fila **Principal** (não pode ser excluída). Você pode criar outras, cada uma com
   o seu limite de downloads ao mesmo tempo (1 a 20).
-- Dentro de cada fila os downloads começam na ordem da lista; a ordem e a fila de cada download
-  podem ser trocadas a qualquer momento.
+- Dentro de cada fila os downloads começam na ordem em que foram adicionados. Quem espera mostra a
+  vez (**1º na fila**, **2º na fila**...); a vez e a fila de cada um podem ser trocadas a qualquer
+  momento. A lista da janela é só exibição (mais novos no topo) e não muda essa ordem.
 - Uma fila pode ter **horário**: início, fim e dias da semana (hora local do Windows). Fora do
   horário ela não inicia downloads; quando o horário acaba, os que estavam baixando voltam a
   aguardar (com o progresso salvo) e continuam no próximo horário.
@@ -96,11 +98,11 @@ só conexão TCP, anulando o ganho do multi-conexão.
 - O núcleo dorme até o próximo início ou fim de horário e acorda exatamente nele (sem
   ficar verificando de tempos em tempos); editar uma fila recalcula na hora. Por segurança
   (mudança do relógio, PC voltando da suspensão) ele confere de novo no máximo a cada 5 minutos. Filas, ordem e horários ficam no SQLite
-  (schema v4; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
+  (schema v5; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
   já estava configurado).
 - **Limite total** (opcional): máximo de downloads ao mesmo tempo somando todas as filas
   (`max_total` nas configurações; `0` = sem limite, o padrão). Vale junto com o limite de cada
-  fila; quando ele aperta, entra primeiro quem está mais acima na lista. Baixar o limite não
+  fila; quando ele aperta, entra primeiro quem foi adicionado antes (ou teve a vez adiantada). Baixar o limite não
   interrompe quem já está baixando, só segura os próximos.
 - `max_concurrent` das configurações continua existindo e é o limite da fila Principal.
 
@@ -130,13 +132,17 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
-`remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `get_tools`, `install_tools`,
+`remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
 `update_tools`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
 `tools_changed` traz a situação dos componentes de vídeo (o que falta, versões novas,
 instalação em andamento, erro).
 `add` aceita `video` (`best`, `1080p`, `720p`, `480p` ou `audio`); sem ele, o núcleo decide pelo
 link. A qualidade padrão é `video_quality` em `get_settings`/`set_settings`.
+`scan` (`id`) verifica um download concluído com o Defender; o resultado vem no campo `scan` do
+download (`state`: `scanning`, `clean`, `threat`, `removed` ou `failed`). A verificação automática é
+`defender_scan` em `get_settings`/`set_settings`. `get_antivirus` diz se outro antivírus está no
+lugar do Defender (`replacing_defender`).
 `clipboard_offer` (`url`, `file_name`, `video`) pede à janela para oferecer um link copiado; a opção é
 `clipboard_monitor` em `get_settings`/`set_settings`.
 Horários em minutos desde a meia-noite; `days` usa um bit por dia (bit 0 = segunda ... bit 6 = domingo). Os tipos completos estão em
@@ -194,7 +200,7 @@ ser pausado e retomado.
   qualquer outro link é baixado como arquivo. Para os
   [outros sites do yt-dlp](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md),
   escolha uma das opções **Vídeo** ou **Só áudio (MP3)** antes de adicionar.
-- **Qualidade padrão dos vídeos** (rodapé): melhor, até 1080p (de fábrica), 720p, 480p ou só áudio.
+- **Qualidade padrão dos vídeos** (nas configurações): melhor, até 1080p (de fábrica), 720p, 480p ou só áudio.
   Nos limites de resolução o Rusc prefere H.264 + AAC em MP4, que tocam em qualquer programa do
   Windows; em "melhor" vale a escolha do yt-dlp.
 - **Componentes**: são necessários o [yt-dlp](https://github.com/yt-dlp/yt-dlp), o
@@ -208,7 +214,7 @@ ser pausado e retomado.
   com ele aberto, a cada 24 horas (sem internet, tenta de novo em 1 hora). É só uma consulta ao
   GitHub, sem baixar o pacote, e só acontece se o yt-dlp estiver instalado. Havendo versão nova, a
   janela mostra uma faixa com **Atualizar**; nada é baixado sem o clique. **Procurar atualizações**
-  (rodapé) verifica na hora: baixa e instala se houver versão nova, ou avisa **versão mais recente**.
+  (nas configurações) verifica na hora: baixa e instala se houver versão nova, ou avisa **versão mais recente**.
   É a primeira coisa a tentar quando um site para de funcionar. Os vídeos em andamento precisam
   estar pausados para instalar.
   - A versão baixada vai para a pasta do Rusc e passa a valer no lugar da que estiver na `PATH`.
@@ -222,6 +228,47 @@ ser pausado e retomado.
   que exigem login. O limite de velocidade vale por vídeo, à parte dos outros downloads, e uma
   mudança nele só chega ao vídeo quando ele é retomado.
 
+### Segurança dos arquivos baixados
+
+**Mark-of-the-Web.** Todo arquivo concluído, inclusive vídeos, é registrado como vindo da internet
+(`Zone.Identifier`, zona 3, com o link de origem e a página de referência quando houver; usuário e
+senha do link são removidos). É o que faz o SmartScreen avisar antes de abrir um programa
+desconhecido e o Office usar o Modo Protegido.
+
+- O Rusc usa a API oficial do Windows, `IAttachmentExecute`, a mesma dos navegadores: ela respeita
+  as políticas e as zonas configuradas no PC e entrega o arquivo ao antivírus registrado no Windows,
+  seja o Defender ou outro. Se ela não estiver disponível, o Rusc grava a marca diretamente.
+- Se o antivírus ou uma política do Windows apagar o arquivo nessa hora, o download aparece como
+  **Falhou**, com o motivo.
+- Pendrives em FAT32/exFAT não guardam a marca; o download conclui normalmente.
+- Em arquivos grandes, o download pode levar alguns segundos a mais para passar a **Concluído**,
+  enquanto o antivírus lê o arquivo.
+
+**Verificação com o Microsoft Defender** (opcional, desligada por padrão). Ligue **Verificar downloads
+com o Microsoft Defender** nas configurações para verificar cada download ao concluir, ou clique com o botão
+direito num download concluído e escolha **Verificar com o Defender**. O resultado aparece na linha:
+
+| Na lista | Significado |
+|---|---|
+| verificando com o Defender... | Na vez dele ou em andamento |
+| nenhuma ameaça encontrada (Defender) | O Defender não achou nada |
+| AMEAÇA ENCONTRADA: *nome* | Em vermelho e sem o botão **Abrir** |
+| removido pelo antivírus durante a verificação | A proteção em tempo real tirou o arquivo do lugar |
+| não verificado: *motivo* | Ex.: Defender desativado. Os detalhes vão para o `rusc-core.log` |
+
+- O Rusc chama o `MpCmdRun.exe` do próprio Windows, um arquivo por vez, e ele só existe enquanto
+  verifica. Fechar o Rusc no meio não perde o pedido: a verificação recomeça na próxima abertura.
+- O Rusc **só informa**: não apaga nem põe nada em quarentena (`-DisableRemediation`). Nesse modo o
+  Defender também ignora as exclusões configuradas nele.
+- **Com outro antivírus** (Kaspersky, Avast etc.), o Windows desliga o Defender. O Rusc pergunta à
+  Central de Segurança do Windows quem está ativo e, se não for o Defender, mostra o nome do
+  antivírus nas configurações no lugar da opção e não tenta verificar. Os arquivos continuam recebendo o
+  Mark-of-the-Web e passando pela proteção do seu antivírus. Se o Defender voltar, a opção reaparece
+  quando a janela for reaberta, como você a deixou.
+- Verificações que falharam somem da lista na próxima abertura do Rusc.
+- Com a proteção em tempo real ligada, o Windows já examina os arquivos sozinho; esta opção serve
+  para ver o resultado na lista e para quem a mantém desligada.
+
 ### Área de transferência
 
 Ao copiar um link `http://` ou `https://` de arquivo (ou da página de um vídeo, nos sites do modo
@@ -231,8 +278,8 @@ só mostra a oferta) com uma faixa **Link copiado: nome.ext** e os botões **Adi
 A janela não rouba o foco do programa em que você está: o Windows só pisca o botão dela na
 barra de tarefas.
 
-- Liga/desliga em **Capturar links copiados**, ao lado do botão Adicionar (ligado por padrão;
-  fica salvo no banco).
+- Liga/desliga em **Capturar links copiados**, nas configurações (ligado por padrão; fica salvo
+  no banco).
 - Só é oferecido quando o texto copiado é **um único link**, de vídeo ou cujo nome termina numa extensão de
   download: compactados (`zip`, `rar`, `7z`, `tar`, `gz`...), programas (`exe`, `msi`, `msix`,
   `apk`, `dmg`, `deb`...), imagens de disco (`iso`, `img`, `vhd`...), vídeo (`mp4`, `mkv`,
@@ -249,28 +296,48 @@ barra de tarefas.
 
 ### Janela
 
-Cada download mostra progresso, velocidade e tempo restante, com **Pausar/Retomar**,
-**Atualizar link** (para links expirados) e **Remover**. Nos concluídos aparecem
-**Abrir** (abre o arquivo no programa padrão) e **Abrir pasta** (abre o Explorer com o
-arquivo selecionado). A lista fica alinhada: nome e barra de progresso ocupam a mesma
-largura em todas as linhas (nome comprido é cortado com reticências; passe o mouse para ver
-o nome inteiro) e os botões têm largura fixa, sempre encostados à direita. Erros aparecem
-no rodapé e somem quando a próxima ação dá certo ou após alguns segundos. Fechar a janela não interrompe os downloads.
+A janela tem três partes: o campo do link em cima, a lista no meio e as filas no rodapé. O resto
+fica nas configurações.
+
+Os downloads mais novos ficam no topo e os mais antigos embaixo.
+
+Cada download ocupa uma linha compacta, com progresso, velocidade, tempo restante e, à direita, a
+data e a hora em que foi adicionado (a barra some quando ele termina). As ações são botões com ícone, sempre encostados à direita; pare o mouse sobre
+um deles para ver o nome:
+
+- Em andamento: **Pausar/Retomar**, **Atualizar link** (para links expirados, quando pausado ou com
+  falha: cole o link novo no campo de cima antes de clicar) e **Remover da lista**.
+- Concluídos: **Abrir** (no programa padrão), **Abrir pasta** (Explorer com o arquivo selecionado)
+  e **Remover da lista**.
+
+Nome comprido é cortado com reticências; passe o mouse para ver o nome inteiro. Avisos e erros
+aparecem no rodapé, no lugar do resumo da fila, e somem quando a próxima ação dá certo ou após
+alguns segundos. Fechar a janela não interrompe os downloads.
+
+**Configurações** (botão à direita de **Adicionar**; clique de novo para voltar à lista). Cada
+mudança vale na hora, sem botão de aplicar:
+
+- **Velocidade máxima (KiB/s)** e **Downloads ao mesmo tempo** (somando todas as filas), ambos com
+  `0` = sem limite.
+- **Qualidade padrão dos vídeos** e **Procurar atualizações** dos componentes de vídeo.
+- **Capturar links copiados** (veja [Área de transferência](#área-de-transferência)).
+- **Verificar downloads com o Microsoft Defender** (veja
+  [Segurança dos arquivos baixados](#segurança-dos-arquivos-baixados)).
 
 Filas na janela:
 
-- O seletor acima da lista mostra **Todas as filas** ou só uma fila. Links adicionados vão para a
+- O seletor no rodapé mostra **Todas as filas** ou só uma fila. Links adicionados vão para a
   fila selecionada (em "Todas", para a Principal). Ao lado aparece o resumo da fila
   (limite, horário e se está aguardando o horário).
-- **Nova fila** e **Editar fila** abrem um painel com nome, quantos downloads ao mesmo tempo,
+- **Nova fila** (`+`) e **Editar fila** (lápis, com uma fila selecionada) abrem um painel com nome, quantos downloads ao mesmo tempo,
   "Só baixar no horário" (início e fim digitados em qualquer minuto: `01:30`, `1:30`, `1h30`
   ou `0130`) e os dias da semana.
   No mesmo painel fica **Excluir fila** (os downloads dela vão para a Principal).
 - **Iniciar agora** aparece quando a fila selecionada está aguardando o horário.
-- No rodapé: **Velocidade máx. KiB/s** e **Máx. simultâneos (todas as filas)**, ambos com
-  `0` = sem limite, aplicados juntos pelo botão **Aplicar**.
-- Clique com o **botão direito** num download para **Mover para o topo**, **Subir**, **Descer**,
-  **Mover para o fim** ou **Mover para a fila** ▸ (outra fila).
+- Clique com o **botão direito** num download que está esperando para mudar a vez dele: **Baixar
+  primeiro**, **Baixar antes**, **Baixar depois** ou **Baixar por último**. O lugar na lista não muda,
+  só o número da vez. No mesmo menu ficam **Verificar com o Defender** (nos concluídos) e
+  **Mover para a fila** ▸ (outra fila).
 
 ## Extensão do navegador (Chrome, Edge e Brave)
 

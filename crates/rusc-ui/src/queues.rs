@@ -1,10 +1,10 @@
-//! Lista de downloads e filas como a janela mostra: filtro por fila, ordem,
-//! resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
+//! Lista de downloads e filas como a janela mostra: filtro por fila, mais novos
+//! no topo, vez de cada um na fila, resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
 
 use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, to_item, video};
 use rusc_ipc::{
-    DownloadId, DownloadInfo, MINUTES_PER_DAY, QueueConfig, QueueId, QueueInfo, Schedule,
-    ToolUpdate, ToolsInfo, days,
+    DownloadId, DownloadInfo, DownloadStatus, MINUTES_PER_DAY, QueueConfig, QueueId, QueueInfo,
+    Schedule, ToolUpdate, ToolsInfo, days,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -22,7 +22,8 @@ pub struct View {
     pub filter: Option<QueueId>,
     /// "Nova fila" foi salva: selecionar a fila quando ela chegar.
     pub select_new_queue: bool,
-    /// Todos os downloads, na ordem (posição, id).
+    /// Todos os downloads, do mais novo para o mais antigo (id decrescente).
+    /// A ordem em que a fila baixa é outra: `position`, mostrada como a vez.
     infos: Vec<DownloadInfo>,
     /// Ids na mesma ordem das linhas de `model`.
     visible: Vec<DownloadId>,
@@ -52,8 +53,14 @@ impl Default for View {
     }
 }
 
-fn sort_key(d: &DownloadInfo) -> (i64, DownloadId) {
+/// Ordem em que a fila baixa.
+fn turn(d: &DownloadInfo) -> (i64, DownloadId) {
     (d.position, d.id)
+}
+
+/// O que muda a vez dos outros: fila e posição de quem está esperando.
+fn waiting_at(d: &DownloadInfo) -> Option<(QueueId, i64)> {
+    (d.status == DownloadStatus::Queued).then_some((d.queue_id, d.position))
 }
 
 impl View {
@@ -67,7 +74,32 @@ impl View {
             .then(|| self.queues.iter().find(|q| q.id == d.queue_id))
             .flatten()
             .map(|q| q.name.as_str());
-        to_item(d, queue_name, self.tools_ready())
+        to_item(d, queue_name, self.place(d), self.tools_ready())
+    }
+
+    /// Vez na fila (1 = o próximo). Vídeo sem os componentes não conta: a fila
+    /// passa por cima dele.
+    fn place(&self, d: &DownloadInfo) -> Option<usize> {
+        let ready = self.tools_ready();
+        let waits =
+            |x: &DownloadInfo| x.status == DownloadStatus::Queued && (ready || x.video.is_none());
+        waits(d).then(|| {
+            let ahead = |x: &&DownloadInfo| {
+                x.queue_id == d.queue_id && x.id != d.id && waits(x) && turn(x) < turn(d)
+            };
+            1 + self.infos.iter().filter(ahead).count()
+        })
+    }
+
+    /// Alguém entrou, saiu ou mudou de lugar: atualiza a vez de quem espera.
+    fn refresh_places(&self) {
+        // `visible` segue a mesma ordem de `infos`.
+        let shown = self.infos.iter().filter(|d| self.shows(d));
+        for (row, d) in shown.enumerate() {
+            if d.status == DownloadStatus::Queued {
+                self.model.set_row_data(row, self.item(d));
+            }
+        }
     }
 
     fn tools_ready(&self) -> bool {
@@ -109,7 +141,7 @@ impl View {
     }
 
     pub fn replace(&mut self, w: &MainWindow, mut list: Vec<DownloadInfo>) {
-        list.sort_by_key(sort_key);
+        list.sort_by_key(|d| std::cmp::Reverse(d.id));
         self.infos = list;
         self.rebuild();
         self.refresh_tools(w);
@@ -129,52 +161,56 @@ impl View {
     }
 
     fn upsert_row(&mut self, info: DownloadInfo) {
-        match self.infos.iter().position(|d| d.id == info.id) {
-            Some(i) => {
-                let old = &self.infos[i];
-                let moved = old.position != info.position || old.queue_id != info.queue_id;
-                if moved {
-                    self.infos[i] = info;
-                    self.infos.sort_by_key(sort_key);
+        let id = info.id;
+        let now = waiting_at(&info);
+        let before = match self.infos.binary_search_by(|d| id.cmp(&d.id)) {
+            Ok(i) => {
+                let old = std::mem::replace(&mut self.infos[i], info);
+                let info = &self.infos[i];
+                if old.queue_id != info.queue_id {
+                    // Pode entrar ou sair do filtro.
                     self.rebuild();
-                } else {
-                    // Caso comum (progresso): só atualiza a linha.
-                    if let Some(row) = self.visible.iter().position(|&id| id == info.id) {
-                        self.model.set_row_data(row, self.item(&info));
-                    }
-                    self.infos[i] = info;
+                    return;
                 }
-            }
-            None => {
-                let at_end = self
-                    .infos
-                    .last()
-                    .is_none_or(|last| sort_key(last) < sort_key(&info));
-                let shows = self.shows(&info);
-                self.infos.push(info);
-                if at_end {
-                    if shows {
-                        let info = self.infos.last().expect("acabou de entrar");
-                        self.visible.push(info.id);
-                        self.model.push(self.item(info));
-                    }
-                } else {
-                    self.infos.sort_by_key(sort_key);
-                    if shows {
-                        self.rebuild();
-                    }
+                if let Some(row) = self.visible.iter().position(|&v| v == id) {
+                    self.model.set_row_data(row, self.item(info));
                 }
+                waiting_at(&old)
             }
+            Err(i) => {
+                self.infos.insert(i, info);
+                let info = &self.infos[i];
+                if self.shows(info) {
+                    let row = self.visible.partition_point(|&v| v > id);
+                    self.model.insert(row, self.item(info));
+                    self.visible.insert(row, id);
+                }
+                None
+            }
+        };
+        // Caso comum (progresso): a vez dos outros não muda.
+        if before != now {
+            self.refresh_places();
         }
     }
 
     pub fn remove(&mut self, w: &MainWindow, id: DownloadId) {
-        self.infos.retain(|d| d.id != id);
+        self.remove_row(id);
+        self.refresh_tools(w);
+    }
+
+    fn remove_row(&mut self, id: DownloadId) {
+        let Some(i) = self.infos.iter().position(|d| d.id == id) else {
+            return;
+        };
+        let old = self.infos.remove(i);
         if let Some(row) = self.visible.iter().position(|&v| v == id) {
             self.visible.remove(row);
             self.model.remove(row);
         }
-        self.refresh_tools(w);
+        if waiting_at(&old).is_some() {
+            self.refresh_places();
+        }
     }
 
     pub fn selected_queue(&self) -> Option<&QueueInfo> {
@@ -221,7 +257,7 @@ impl View {
         let q = self.selected_queue();
         w.set_queue_summary(
             q.map_or_else(
-                || "Botão direito num download: mudar a ordem ou a fila".to_owned(),
+                || "Botão direito num download: ordem, fila e verificação".to_owned(),
                 summary,
             )
             .into(),
@@ -454,6 +490,82 @@ mod tests {
         for bad in ["", "24:00", "12:60", "ab", "1:2:3", "12345", "-1"] {
             assert_eq!(parse_time(bad), None, "{bad}");
         }
+    }
+
+    fn download(id: DownloadId, status: &str) -> DownloadInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "url": "http://x/a", "file_name": format!("{id}"), "dir": "", "total_size": null,
+            "downloaded": 0, "status": status, "speed": 0, "connections": 4, "resumable": false,
+            "error": null, "created_at": 0, "queue_id": 1, "position": id
+        }))
+        .unwrap()
+    }
+
+    /// (nome, vez) de cada linha, de cima para baixo.
+    fn rows(v: &View) -> Vec<(String, String)> {
+        let row = |i: DownloadItem| {
+            let place = i.detail.split(" · ").next().unwrap().to_owned();
+            (i.name.to_string(), place)
+        };
+        v.model.iter().map(row).collect()
+    }
+
+    fn expect(v: &View, want: &[(&str, &str)]) {
+        let want: Vec<_> = want
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        assert_eq!(rows(v), want);
+    }
+
+    #[test]
+    fn newest_first_without_jumping_the_queue() {
+        let mut v = View::default();
+        v.upsert_row(download(1, "downloading"));
+        v.upsert_row(download(2, "queued"));
+        v.upsert_row(download(3, "queued"));
+        // O novo aparece em cima, mas espera a vez.
+        expect(
+            &v,
+            &[("3", "2º na fila"), ("2", "1º na fila"), ("1", "Baixando")],
+        );
+
+        // "Baixar primeiro" muda a vez, não o lugar na lista.
+        let mut first = download(3, "queued");
+        first.position = 0;
+        v.upsert_row(first);
+        expect(
+            &v,
+            &[("3", "1º na fila"), ("2", "2º na fila"), ("1", "Baixando")],
+        );
+
+        // Quem sai da espera adianta os outros.
+        v.upsert_row(download(3, "downloading"));
+        expect(
+            &v,
+            &[("3", "Baixando"), ("2", "1º na fila"), ("1", "Baixando")],
+        );
+        v.upsert_row(download(4, "queued"));
+        v.remove_row(2);
+        expect(
+            &v,
+            &[("4", "1º na fila"), ("3", "Baixando"), ("1", "Baixando")],
+        );
+
+        // Outra fila tem a própria contagem; o filtro continua valendo.
+        let mut other = download(5, "queued");
+        other.queue_id = 2;
+        v.upsert_row(other);
+        v.filter = Some(1);
+        v.rebuild();
+        expect(
+            &v,
+            &[("4", "1º na fila"), ("3", "Baixando"), ("1", "Baixando")],
+        );
+        let mut moved = download(4, "queued");
+        moved.queue_id = 2;
+        v.upsert_row(moved);
+        expect(&v, &[("3", "Baixando"), ("1", "Baixando")]);
     }
 
     #[test]

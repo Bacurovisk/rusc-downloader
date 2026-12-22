@@ -24,7 +24,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 rusqlite = { version = "0.44", features = ["bundled"] }
 percent-encoding = "2"
 dirs = "7"
-# Hora local para o agendador das filas.
+# Hora local para o agendador das filas e a data na lista.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Conferir e extrair os componentes de vídeo (yt-dlp, ffmpeg, Deno).
 sha2 = "0.11"

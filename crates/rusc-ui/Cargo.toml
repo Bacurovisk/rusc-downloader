@@ -11,9 +11,13 @@ authors.workspace = true
 [dependencies]
 rusc-ipc.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 # `unstable-winit-030`: só para dar foco à janela (API sem equivalente estável).
 slint = { workspace = true, features = ["unstable-winit-030"] }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [build-dependencies]
 slint-build = "1.19"

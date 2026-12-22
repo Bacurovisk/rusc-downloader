@@ -15,7 +15,7 @@ mod video;
 use queues::View;
 use rusc_ipc::{
     AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MoveTo, PROTOCOL_VERSION,
-    QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ServerMessage, Settings,
+    QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ScanState, ServerMessage, Settings,
     SettingsPatch, ToolsInfo, read_message, transport, write_message,
 };
 use slint::{ModelRc, Weak};
@@ -38,11 +38,27 @@ enum UiUpdate {
     /// Link copiado para oferecer (URL, nome do arquivo, é vídeo).
     Offer(String, String, bool),
     Tools(ToolsInfo),
+    /// Antivírus que está no lugar do Defender (se houver).
+    Antivirus(Option<String>),
 }
 
 thread_local! {
     /// Estado da lista (só na thread da interface).
     static VIEW: RefCell<View> = RefCell::new(View::default());
+    /// Ligado enquanto há limites editados que ainda não foram enviados.
+    static LIMITS_TIMER: slint::Timer = slint::Timer::default();
+}
+
+/// Espera depois da última mudança nos limites, para "500" não passar por 5 e 50.
+const LIMITS_DELAY: Duration = Duration::from_millis(600);
+
+/// Pedido com os limites que estão na tela de configurações.
+fn limits_request(w: &MainWindow) -> Request {
+    Request::SetSettings(SettingsPatch {
+        speed_limit: Some(u64::try_from(w.get_speed_limit_kib()).unwrap_or(0) * 1024),
+        max_total: Some(u32::try_from(w.get_max_total()).unwrap_or(0)),
+        ..Default::default()
+    })
 }
 
 fn main() -> anyhow::Result<()> {
@@ -116,6 +132,21 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let tx = cmd_tx.clone();
+        window.on_set_defender_scan(move |on| {
+            let _ = tx.send(Request::SetSettings(SettingsPatch {
+                defender_scan: Some(on),
+                ..Default::default()
+            }));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_scan(move |id| {
+            let _ = tx.send(Request::Scan { id: id.into() });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
         window.on_install_tools(move || {
             let _ = tx.send(Request::InstallTools);
         });
@@ -170,7 +201,8 @@ fn main() -> anyhow::Result<()> {
             let url = url.trim().to_owned();
             let Some(w) = weak.upgrade() else { return };
             if url.is_empty() {
-                w.set_status_text(
+                set_brief_status(
+                    &w,
                     "Cole o novo link no campo de cima e clique em \"Atualizar link\"".into(),
                 );
                 return;
@@ -182,12 +214,16 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let tx = cmd_tx.clone();
-        window.on_apply_limits(move |kib, total| {
-            let _ = tx.send(Request::SetSettings(SettingsPatch {
-                speed_limit: Some(u64::try_from(kib).unwrap_or(0) * 1024),
-                max_total: Some(u32::try_from(total).unwrap_or(0)),
-                ..Default::default()
-            }));
+        let weak = window.as_weak();
+        window.on_limits_edited(move || {
+            let (tx, weak) = (tx.clone(), weak.clone());
+            LIMITS_TIMER.with(|t| {
+                t.start(slint::TimerMode::SingleShot, LIMITS_DELAY, move || {
+                    if let Some(w) = weak.upgrade() {
+                        let _ = tx.send(limits_request(&w));
+                    }
+                });
+            });
         });
     }
     {
@@ -293,8 +329,6 @@ fn main() -> anyhow::Result<()> {
             let _ = tx.send(Request::Reorder { id: id.into(), to });
         });
     }
-    drop(cmd_tx);
-
     let weak = window.as_weak();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -305,6 +339,11 @@ fn main() -> anyhow::Result<()> {
     });
 
     window.run()?;
+    // Fechou logo depois de mexer num limite: envia antes de sair.
+    if LIMITS_TIMER.with(slint::Timer::running) {
+        let _ = cmd_tx.send(limits_request(&window));
+        std::thread::sleep(Duration::from_millis(200));
+    }
     Ok(())
 }
 
@@ -317,14 +356,19 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::Replace(list) => VIEW.with_borrow_mut(|v| v.replace(&w, list)),
             UiUpdate::Upsert(info) => VIEW.with_borrow_mut(|v| v.upsert(&w, info)),
             UiUpdate::Remove(id) => VIEW.with_borrow_mut(|v| v.remove(&w, id)),
+            UiUpdate::Antivirus(other) => w.set_other_antivirus(other.unwrap_or_default().into()),
             UiUpdate::Tools(t) => VIEW.with_borrow_mut(|v| v.set_tools(&w, t)),
             UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| v.set_queues(&w, list)),
             UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| v.upsert_queue(&w, q)),
             UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| v.remove_queue(&w, id)),
             UiUpdate::Settings(s) => {
-                w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
-                w.set_max_total(i32::try_from(s.max_total).unwrap_or(0));
+                // Não desfaz o que o usuário ainda está digitando.
+                if !LIMITS_TIMER.with(slint::Timer::running) {
+                    w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
+                    w.set_max_total(i32::try_from(s.max_total).unwrap_or(0));
+                }
                 w.set_clipboard_monitor(s.clipboard_monitor);
+                w.set_defender_scan(s.defender_scan);
                 w.set_video_quality(video::index_of(s.video_quality));
                 if !s.clipboard_monitor {
                     clear_offer(&w);
@@ -372,16 +416,25 @@ fn show_without_focus(w: &MainWindow) {
 }
 
 /// Linha da lista. `queue_name` é acrescentado aos detalhes (na visão "Todas as filas").
+/// `place`: a vez dele na fila (só para quem está esperando).
 /// `tools_ready`: os componentes de vídeo existem.
-fn to_item(d: &DownloadInfo, queue_name: Option<&str>, tools_ready: bool) -> DownloadItem {
+fn to_item(
+    d: &DownloadInfo,
+    queue_name: Option<&str>,
+    place: Option<usize>,
+    tools_ready: bool,
+) -> DownloadItem {
     let mut detail = if video::is_waiting(d) && !tools_ready {
         "Na fila · aguardando os componentes de vídeo".to_owned()
     } else {
-        format::detail(d)
+        format::detail(d, place)
     };
     if let Some(q) = queue_name {
         detail = format!("{q} · {detail}");
     }
+    let completed = d.status == DownloadStatus::Completed;
+    // Não oferecemos "Abrir" para o que o Defender condenou.
+    let condemned = matches!(d.scan, Some(ScanState::Threat { .. } | ScanState::Removed));
     DownloadItem {
         id: i32::try_from(d.id).unwrap_or(i32::MAX),
         name: if d.file_name.is_empty() {
@@ -390,6 +443,8 @@ fn to_item(d: &DownloadInfo, queue_name: Option<&str>, tools_ready: bool) -> Dow
             d.file_name.clone().into()
         },
         detail: detail.into(),
+        date: format::date(d.created_at, &chrono::Local::now()).into(),
+        queued: d.status == DownloadStatus::Queued,
         queue_id: i32::try_from(d.queue_id).unwrap_or(1),
         progress: match d.total_size {
             Some(t) if t > 0 => (d.downloaded as f64 / t as f64) as f32,
@@ -400,8 +455,10 @@ fn to_item(d: &DownloadInfo, queue_name: Option<&str>, tools_ready: bool) -> Dow
             DownloadStatus::Queued | DownloadStatus::Downloading
         ),
         can_resume: d.status.is_resumable_by_user(),
-        failed: d.status == DownloadStatus::Failed,
-        completed: d.status == DownloadStatus::Completed,
+        alert: d.status == DownloadStatus::Failed || condemned,
+        completed,
+        can_open: completed && !condemned,
+        can_scan: completed && d.scan != Some(ScanState::Scanning),
         path: std::path::Path::new(&d.dir)
             .join(&d.file_name)
             .to_string_lossy()
@@ -410,24 +467,30 @@ fn to_item(d: &DownloadInfo, queue_name: Option<&str>, tools_ready: bool) -> Dow
     }
 }
 
-/// Quanto tempo uma mensagem de erro fica no rodapé.
-const ERROR_TTL: Duration = Duration::from_secs(8);
+/// Quanto tempo um erro ou uma dica fica no rodapé.
+const STATUS_TTL: Duration = Duration::from_secs(8);
 
-/// Troca o texto do rodapé. Erros somem sozinhos depois de [`ERROR_TTL`]
-/// (se ninguém tiver escrito outra coisa por cima).
+/// Troca o texto do rodapé. Erros somem sozinhos.
 fn set_status(w: &MainWindow, text: String) {
-    let is_error = text.starts_with("Erro");
-    w.set_status_text(text.clone().into());
-    if is_error {
-        let weak = w.as_weak();
-        slint::Timer::single_shot(ERROR_TTL, move || {
-            if let Some(w) = weak.upgrade() {
-                if w.get_status_text() == text.as_str() {
-                    w.set_status_text(STATUS_OK.into());
-                }
-            }
-        });
+    if text.starts_with("Erro") {
+        set_brief_status(w, text);
+    } else {
+        w.set_status_text(text.into());
     }
+}
+
+/// Texto que some do rodapé depois de [`STATUS_TTL`] (se ninguém tiver
+/// escrito outra coisa por cima).
+fn set_brief_status(w: &MainWindow, text: String) {
+    w.set_status_text(text.clone().into());
+    let weak = w.as_weak();
+    slint::Timer::single_shot(STATUS_TTL, move || {
+        if let Some(w) = weak.upgrade() {
+            if w.get_status_text() == text.as_str() {
+                w.set_status_text(STATUS_OK.into());
+            }
+        }
+    });
 }
 
 /// Mostra um erro a partir da própria thread da interface.
@@ -437,8 +500,8 @@ fn show_error(weak: &Weak<MainWindow>, text: String) {
     }
 }
 
-/// Texto do rodapé quando está tudo bem.
-const STATUS_OK: &str = "Conectado";
+/// Sem avisos: o rodapé volta a mostrar o resumo da fila.
+const STATUS_OK: &str = "";
 
 /// Abre o arquivo com o programa padrão do Windows.
 fn open_file(path: &str) -> std::io::Result<()> {
@@ -531,6 +594,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
             Request::List,
             Request::GetSettings,
             Request::GetTools,
+            Request::GetAntivirus,
         ];
         let mut ok = true;
         for request in hello {
@@ -591,6 +655,9 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Queues(list) => apply(weak, UiUpdate::Queues(list)),
                 ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
                 ResponseData::Tools(t) => apply(weak, UiUpdate::Tools(t)),
+                ResponseData::Antivirus { replacing_defender } => {
+                    apply(weak, UiUpdate::Antivirus(replacing_defender));
+                }
                 ResponseData::Hello { .. } | ResponseData::Ok => {}
             }
         }

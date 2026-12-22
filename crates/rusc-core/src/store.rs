@@ -6,8 +6,8 @@
 
 use anyhow::{Context, Result};
 use rusc_ipc::{
-    DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, Schedule,
-    Settings, VideoQuality,
+    DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, ScanState,
+    Schedule, Settings, VideoQuality,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::segment::Segment;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE downloads (
@@ -80,6 +80,9 @@ CREATE INDEX downloads_queue ON downloads (status, queue_id, position);
 /// v4: vídeos pelo yt-dlp (`NULL` = arquivo comum; senão, a qualidade).
 const SCHEMA_V4: &str = "ALTER TABLE downloads ADD COLUMN video TEXT;";
 
+/// v5: verificação com o Defender (`NULL` = não pedida; senão, [`ScanState`] em JSON).
+const SCHEMA_V5: &str = "ALTER TABLE downloads ADD COLUMN scan TEXT;";
+
 /// Fila como está no banco (o estado "aberta agora" é do motor).
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueRow {
@@ -111,6 +114,7 @@ pub struct DownloadRow {
     pub queue_id: QueueId,
     pub position: i64,
     pub video: Option<VideoQuality>,
+    pub scan: Option<ScanState>,
 }
 
 impl DownloadRow {
@@ -140,6 +144,7 @@ impl DownloadRow {
             queue_id: self.queue_id,
             position: self.position,
             video: self.video,
+            scan: self.scan.clone(),
         }
     }
 }
@@ -211,7 +216,10 @@ impl Store {
         if version < 4 {
             conn.execute_batch(SCHEMA_V4)?;
         }
-        // Migrações futuras: `if version < 5 { ... }`
+        if version < 5 {
+            conn.execute_batch(SCHEMA_V5)?;
+        }
+        // Migrações futuras: `if version < 6 { ... }`
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -249,7 +257,7 @@ impl Store {
     const COLUMNS: &'static str =
         "id, url, referrer, dir, file_name, total_size, downloaded, status,
         connections, resumable, etag, last_modified, error, created_at, cookies, user_agent,
-        queue_id, position, video";
+        queue_id, position, video, scan";
 
     fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRow> {
         let status: String = r.get(7)?;
@@ -275,6 +283,9 @@ impl Store {
             video: r
                 .get::<_, Option<String>>(18)?
                 .map(|v| VideoQuality::parse(&v).unwrap_or_default()),
+            scan: r
+                .get::<_, Option<String>>(19)?
+                .and_then(|v| serde_json::from_str(&v).ok()),
         })
     }
 
@@ -459,6 +470,9 @@ impl Store {
         let same = "FROM downloads WHERE queue_id = ?1 AND status <> 'completed' AND id <> ?3";
         let changed = match to {
             MoveTo::Up | MoveTo::Down => {
+                // Só troca com quem também espera: trocar com um pausado ou já
+                // baixando não mudaria a vez de ninguém.
+                let same = "FROM downloads WHERE queue_id = ?1 AND status = 'queued' AND id <> ?3";
                 let sql = if to == MoveTo::Up {
                     format!(
                         "SELECT id, position {same} AND position <= ?2 ORDER BY position DESC, id DESC LIMIT 1"
@@ -566,6 +580,23 @@ impl Store {
         self.conn().execute(
             "UPDATE downloads SET total_size = ?2, downloaded = ?3 WHERE id = ?1",
             params![id, total.map(|v| v as i64), done as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Esquece as verificações que falharam: o motivo pode não valer mais.
+    pub fn clear_failed_scans(&self) -> Result<()> {
+        self.conn().execute(
+            "UPDATE downloads SET scan = NULL WHERE json_extract(scan, '$.state') = 'failed'",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_scan(&self, id: DownloadId, scan: &ScanState) -> Result<()> {
+        self.conn().execute(
+            "UPDATE downloads SET scan = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(scan)?],
         )?;
         Ok(())
     }
@@ -711,6 +742,9 @@ impl Store {
         if let Some(v) = get("video_quality")?.and_then(|v| VideoQuality::parse(&v)) {
             s.video_quality = v;
         }
+        if let Some(v) = get("defender_scan")? {
+            s.defender_scan = v != "0";
+        }
         Ok(s)
     }
 
@@ -727,6 +761,7 @@ impl Store {
                 "clipboard_monitor",
                 u8::from(s.clipboard_monitor).to_string(),
             ),
+            ("defender_scan", u8::from(s.defender_scan).to_string()),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -777,6 +812,18 @@ mod tests {
         assert_eq!(row.origin().cookies.as_deref(), Some("sessao=1"));
         s.clear_cookies(id).unwrap();
         assert_eq!(s.get(id).unwrap().unwrap().cookies, None);
+        assert_eq!(row.scan, None);
+        let threat = ScanState::Threat { name: None };
+        s.set_scan(id, &threat).unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().scan, Some(threat.clone()));
+        s.clear_failed_scans().unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().scan, Some(threat));
+        let failed = ScanState::Failed {
+            reason: "erro".into(),
+        };
+        s.set_scan(id, &failed).unwrap();
+        s.clear_failed_scans().unwrap();
+        assert_eq!(s.get(id).unwrap().unwrap().scan, None);
     }
 
     #[test]
@@ -862,6 +909,15 @@ mod tests {
         assert_eq!(s.reorder(c, MoveTo::Bottom).unwrap(), vec![c]);
         assert_eq!(s.queued_ids().unwrap(), vec![b, a, c]);
 
+        // Um pausado no meio é pulado.
+        s.set_status(a, DownloadStatus::Paused, None).unwrap();
+        assert_eq!(s.reorder(c, MoveTo::Up).unwrap(), vec![c, b]);
+        assert_eq!(s.queued_ids().unwrap(), vec![c, b]);
+        s.set_status(a, DownloadStatus::Queued, None).unwrap();
+        assert_eq!(s.reorder(c, MoveTo::Bottom).unwrap(), vec![c]);
+        assert_eq!(s.queued_ids().unwrap(), vec![a, b, c]);
+        assert_eq!(s.reorder(b, MoveTo::Up).unwrap(), vec![b, a]);
+
         let cfg = QueueConfig {
             name: "Noite".into(),
             max_concurrent: 2,
@@ -932,6 +988,7 @@ mod tests {
             max_total: 0,
             clipboard_monitor: true,
             video_quality: VideoQuality::P1080,
+            defender_scan: false,
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
         let changed = Settings {
@@ -939,6 +996,7 @@ mod tests {
             max_total: 4,
             clipboard_monitor: false,
             video_quality: VideoQuality::Audio,
+            defender_scan: true,
             ..d.clone()
         };
         s.save_settings(&changed).unwrap();

@@ -3,7 +3,7 @@
 use rusc_core::{Engine, Store, http};
 use rusc_ipc::{
     AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, Schedule, Settings, SettingsPatch, VideoQuality, days,
+    QueueId, ScanState, Schedule, Settings, SettingsPatch, VideoQuality, days,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -105,6 +105,7 @@ fn settings(dir: &Path) -> Settings {
         max_total: 0,
         clipboard_monitor: true,
         video_quality: VideoQuality::P1080,
+        defender_scan: false,
     }
 }
 
@@ -743,4 +744,107 @@ async fn clipboard_offers_each_file_link_once() {
     })
     .unwrap();
     assert!(e.offer_clipboard("https://ex.com/c.iso").is_some());
+}
+
+/// O `MpCmdRun.exe` de mentira, compilado junto com os testes.
+fn fake_defender() -> std::path::PathBuf {
+    let me = std::env::current_exe().unwrap();
+    let dir = me.parent().and_then(Path::parent).unwrap().join("examples");
+    let path = dir.join(format!("fake-mpcmdrun{}", std::env::consts::EXE_SUFFIX));
+    assert!(path.is_file(), "rode `cargo test` sem filtrar por --test");
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scans_finished_downloads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let e = engine(&tmp.path().join("rusc.db"), tmp.path());
+    e.set_defender(fake_defender());
+    let base = serve(test_data(), true).await;
+    let add_named = |name: &str| {
+        e.add(AddDownload {
+            url: format!("{base}/x"),
+            file_name: Some(name.into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+
+    // Desligado por padrão; o pedido avulso funciona mesmo assim.
+    let id = add_named("limpo.bin");
+    let info = wait_for(&e, id, "conclusão", |d| {
+        d.status == DownloadStatus::Completed
+    })
+    .await;
+    assert_eq!(info.scan, None);
+    assert_eq!(e.scan(id).unwrap().scan, Some(ScanState::Scanning));
+    wait_for(&e, id, "limpo", |d| d.scan == Some(ScanState::Clean)).await;
+
+    // Ligado: verifica sozinho, um de cada vez.
+    e.set_settings(SettingsPatch {
+        defender_scan: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    let virus = add_named("virus.bin");
+    let gone = add_named("quarentena.bin");
+    let info = wait_for(&e, virus, "ameaça", |d| {
+        matches!(d.scan, Some(ScanState::Threat { .. }))
+    })
+    .await;
+    assert_eq!(info.status, DownloadStatus::Completed);
+    assert_eq!(
+        info.scan,
+        Some(ScanState::Threat {
+            name: Some("Virus:DOS/EICAR_Test_File".into())
+        })
+    );
+    assert!(tmp.path().join("virus.bin").exists(), "nada é apagado");
+    wait_for(&e, gone, "removido", |d| d.scan == Some(ScanState::Removed)).await;
+
+    // Arquivo apagado pelo usuário e download ainda não concluído.
+    std::fs::remove_file(tmp.path().join("limpo.bin")).unwrap();
+    e.scan(id).unwrap();
+    wait_for(&e, id, "falha", |d| {
+        matches!(d.scan, Some(ScanState::Failed { .. }))
+    })
+    .await;
+    let paused = e
+        .add(AddDownload {
+            url: format!("{base}/y"),
+            start_paused: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(e.scan(paused.id).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_scan_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("rusc.db");
+    let base = serve(test_data(), true).await;
+    let id = {
+        let e = engine(&db, tmp.path());
+        e.set_defender(fake_defender());
+        let id = add(&e, format!("{base}/x"));
+        wait_for(&e, id, "conclusão", |d| {
+            d.status == DownloadStatus::Completed
+        })
+        .await;
+        e.scan(id).unwrap();
+        e.shutdown().await;
+        assert_eq!(e.get(id).unwrap().scan, Some(ScanState::Scanning));
+        id
+    };
+    let e = Engine::new(
+        Store::open(&db).unwrap(),
+        http::build_client().unwrap(),
+        settings(tmp.path()),
+    )
+    .unwrap();
+    e.set_defender(fake_defender());
+    e.start().unwrap();
+    wait_for(&e, id, "limpo", |d| d.scan == Some(ScanState::Clean)).await;
 }

@@ -40,6 +40,12 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
 winreg = "0.56"
+# Só para as APIs COM (IAttachmentExecute e Central de Segurança), que o windows-sys não tem.
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_System_SecurityCenter",
+    "Win32_UI_Shell",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
