@@ -7,11 +7,12 @@
 //!
 //! Uso manual:
 //! * `rusc-host --install [--extension-id ID ...]` registra o host para
-//!   Chrome, Edge e Chromium (só `HKCU`, sem administrador);
+//!   Chrome, Edge, Chromium e Firefox (só `HKCU`, sem administrador);
 //! * `rusc-host --uninstall` desfaz o registro.
 //!
-//! Qualquer outra forma de chamada (a do navegador passa a origem da
-//! extensão e `--parent-window=...`) entra no modo ponte via stdin/stdout.
+//! Qualquer outra forma de chamada (o Chrome passa a origem da extensão e
+//! `--parent-window=...`; o Firefox, o caminho do manifesto e o ID) entra no
+//! modo ponte via stdin/stdout.
 
 mod bridge;
 mod register;
@@ -30,7 +31,7 @@ fn main() -> ExitCode {
         Some("--uninstall") => register::uninstall(),
         Some("--help" | "-h") => {
             println!(
-                "rusc-host {}\n\n  --install [--extension-id ID ...]  registra o host no Chrome, Edge e Chromium\n  --uninstall                         remove o registro",
+                "rusc-host {}\n\n  --install [--extension-id ID ...]  registra o host no Chrome, Edge, Chromium e Firefox\n  --uninstall                         remove o registro",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())

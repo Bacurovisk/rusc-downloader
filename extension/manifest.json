@@ -3,11 +3,18 @@
   "name": "Rusc Downloader",
   "description": "Envia os downloads do navegador para o Rusc Downloader (gerenciador de downloads open source).",
   "version": "0.2.0",
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "121",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoIzh+Y9RaDMniTLxdNdFt5HbwVvf/zhoh+vxStC+kv45jdRN1Lvtey2XjieP+mPsnS2SMX9GVl1bHz5ldvJJUEcTTkuZZQh1lr55QqtAO/h5rCAsr+1r069E2mivlzQvvChgWK2WM140p8LZvurlV2/S83NtB0FhNTF9YiuqRyqtv232ukJLMCyCMZxpAVA2M5PN04AN7P6pi/dAtsOkWw82XTazybmkhrLInXXhSBv5PbwlC7rld5w/2IPcXFe+n1Y9/pSmr98fZEq2G6L414BXKBMR5P+7LVnErLPNT8ZJeBJYidTS0TPYlGx6EveRMS4o2H2T+W2DMtmdRrEP4QIDAQAB",
   "permissions": ["downloads", "contextMenus", "nativeMessaging", "storage", "cookies"],
   "host_permissions": ["<all_urls>"],
-  "background": { "service_worker": "background.js", "type": "module" },
+  "background": { "service_worker": "background.js", "scripts": ["background.js"], "type": "module" },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "rusc-downloader@bacurovisk.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["browsingActivity", "websiteContent"] }
+    }
+  },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

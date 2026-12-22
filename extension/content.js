@@ -5,10 +5,12 @@
 // Content scripts não podem usar `import`, por isso a checagem da tecla é
 // repetida aqui (a mesma de rules.js/skipKeyHeld).
 (() => {
-  let key = "alt";
+  // Os mesmos padrões de rules.js.
+  const defaultKey = chrome.runtime.getURL("").startsWith("moz-extension:") ? "ctrl" : "alt";
+  let key = defaultKey;
   let last = 0;
 
-  chrome.storage.sync.get({ skipKey: "alt" }, (s) => {
+  chrome.storage.sync.get({ skipKey: defaultKey }, (s) => {
     key = s.skipKey;
   });
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -20,6 +22,8 @@
 
   const notify = (e) => {
     if (!held(e)) return;
+    // Atalhos como Ctrl+C não contam: o Ctrl só vale no clique.
+    if (key === "ctrl" && e.type === "keydown") return;
     const now = Date.now();
     if (now - last < 500) return; // tecla repetindo enquanto segurada
     last = now;

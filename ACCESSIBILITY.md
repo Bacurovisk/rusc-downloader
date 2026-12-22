@@ -10,7 +10,7 @@ leitores de tela, e não declara conformidade com nenhuma norma, como as WCAG.
 
 - A janela, no Windows 10 1809 ou mais novo, 64 bits.
 - O ícone na bandeja e o menu dele.
-- A extensão para Chrome, Edge e Brave.
+- A extensão para Chrome, Edge, Brave e Firefox.
 
 ## O que já existe
 
