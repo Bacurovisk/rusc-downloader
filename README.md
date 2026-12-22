@@ -3,7 +3,7 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.3.2**, com a extensão para Firefox e a ação ao terminar uma fila.
+> Status: **v0.4.0**, com regras automáticas e plugins em Lua (experimental).
 
 ## Instalar
 
@@ -357,7 +357,7 @@ logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.3.2` e `git push origin v0.3.2`.
+2. Crie e envie a tag: `git tag v0.4.0` e `git push origin v0.4.0`.
 3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
    *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
    a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
@@ -365,7 +365,7 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.3.2" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.4.0" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
@@ -656,7 +656,7 @@ do `manifest.json`); o da Chrome Web Store é
 3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.3.2** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.4.0** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
