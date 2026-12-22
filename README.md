@@ -3,7 +3,7 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.1.0, primeira versão pública em preparação**.
+> Status: **v0.1.0**, a primeira versão pública.
 
 ## Instalar
 
@@ -27,8 +27,10 @@ O que o instalador faz:
 
 - Copia o programa para `%LOCALAPPDATA%\Programs\Rusc Downloader`, cria o atalho no menu Iniciar (na
   área de trabalho, se você marcar) e registra a captura pelo navegador. Tudo só para o seu usuário.
-- **Atualizar** é instalar por cima, com o Rusc aberto mesmo: ele salva o progresso, fecha, é
-  trocado e volta. A lista, as filas e as configurações continuam.
+- **Atualizar** é pela própria janela (veja [Atualizações do Rusc](#atualizações-do-rusc)) ou
+  instalando por cima, com o Rusc aberto mesmo: ele salva o progresso, fecha, é trocado e volta. A
+  lista, as filas e as configurações continuam. A 0.1.0 ainda não se atualiza pela janela: dela para a
+  seguinte, instale por cima.
 - **Desinstalar** (Configurações do Windows → Aplicativos) remove o programa, os atalhos, o início com
   o Windows e o registro nos navegadores, e pergunta se deve apagar também a lista, as configurações
   e os componentes de vídeo. Os arquivos que você baixou nunca são apagados.
@@ -62,6 +64,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
 | Área de transferência: link de arquivo ou de vídeo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
 | Instalador por usuário, sem administrador, com atualização por cima e desinstalação limpa | ✅ |
+| Atualização pela janela, com a assinatura do instalador conferida (nada é baixado sem o clique) | ✅ |
 | Vídeos com o `yt-dlp` (programa externo): qualidade padrão ou escolhida ao adicionar, só áudio em MP3 | ✅ |
 
 ### Planejado (v0.2+)
@@ -70,7 +73,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 - Vídeos: listas de reprodução inteiras e sites que exigem login
 - Ação ao terminar uma fila (desligar ou suspender o PC)
 - Plugins isolados (Lua/WASM)
-- Assinatura digital do instalador
+- Assinatura digital do Windows no instalador (para o SmartScreen)
 
 Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para resolver por software).
 
@@ -167,10 +170,13 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
 `remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
-`update_tools`, `show_window`, `shutdown`.
+`update_tools`, `get_app_update`, `check_app_update`, `install_app_update`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
 `tools_changed` traz a situação dos componentes de vídeo (o que falta, versões novas,
 instalação em andamento, erro).
+`app_update_changed` traz o mesmo sobre o próprio Rusc: versão em uso, versão nova, se esta cópia se
+atualiza sozinha (`can_install`), andamento e erro. A procura automática é `update_check` em
+`get_settings`/`set_settings`.
 `add` aceita `video` (`best`, `1080p`, `720p`, `480p` ou `audio`); sem ele, o núcleo decide pelo
 link. A qualidade padrão é `video_quality` em `get_settings`/`set_settings`.
 `scan` (`id`) verifica um download concluído com o Defender; o resultado vem no campo `scan` do
@@ -217,8 +223,11 @@ O banco fica em `%LOCALAPPDATA%\Rusc Downloader\rusc.db` (mude com `RUSC_DATA_DI
 Com o Inno Setup 6.3 ou mais novo (`winget install JRSoftware.InnoSetup`):
 
 ```powershell
-.\installer\build.ps1
+powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 ```
+
+O `-ExecutionPolicy Bypass` vale só para esse comando: o Windows vem com a execução de scripts desligada
+("a execução de scripts foi desabilitada neste sistema") e, assim, não é preciso mudar isso no PC.
 
 Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget e o
 `SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
@@ -233,13 +242,34 @@ caminhos locais ficam fora dos arquivos (todos levam a data do commit). Compilar
 mesmas versões do Visual Studio e do Inno Setup deve dar os mesmos hashes; versões diferentes dessas
 ferramentas mudam o resultado.
 
+### Chave das atualizações
+
+O Rusc só instala uma versão nova se o instalador estiver assinado com a chave deste projeto (formato
+[minisign](https://jedisct1.github.io/minisign/)). Ela é criada **uma única vez**, com o Node.js instalado:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\installer\new-key.ps1
+```
+
+O script pede uma senha, grava a chave pública em `crates\rusc-core\update.pub` (vai no commit) e a
+privada em `%USERPROFILE%\.rusc\update.key`, fora do repositório. Depois crie, em *Settings → Secrets
+and variables → Actions*, os segredos `UPDATE_KEY` (o conteúdo do arquivo) e `UPDATE_KEY_PASSWORD`.
+
+**Guarde uma cópia da chave privada e da senha.** Sem elas, os Rusc já instalados não aceitam mais
+atualizações e cada pessoa precisa instalar a versão nova à mão. Um build sem a chave pública funciona
+normalmente, mas só avisa que há versão nova.
+
 ### Publicar uma versão
+
+Na primeira vez, crie antes a [chave das atualizações](#chave-das-atualizações): sem ela o fluxo para
+logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.1.0` e `git push origin v0.1.0`.
-3. O fluxo `release.yml` compila, testa e cria um **rascunho** em *Releases*. Revise e clique em
-   **Publish release**. A partir daí o Scoop já instala a versão nova.
+2. Crie e envie a tag: `git tag v0.2.0` e `git push origin v0.2.0`.
+3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
+   *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
+   a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
 4. winget: baixe o artefato `winget` da página da execução do fluxo, extraia numa pasta e envie:
 
    ```powershell
@@ -265,6 +295,25 @@ Opções: `rusc-core.exe --open` inicia já com a janela aberta (é o que o atal
 `rusc-core.exe --quit` encerra o núcleo que está rodando e espera ele terminar.
 No build de release o núcleo não abre console; o log vai para
 `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
+
+### Atualizações do Rusc
+
+O Rusc procura versões novas dele mesmo 10 segundos depois de abrir e, com ele aberto, a cada 24 horas
+(sem internet, tenta de novo em 1 hora). É só uma consulta à página de lançamentos no GitHub. Havendo
+versão nova, a janela mostra uma faixa:
+
+- **Atualizar** baixa o instalador, confere a assinatura e o abre. O Rusc salva o progresso, fecha, é
+  atualizado e volta com a janela aberta; os downloads em andamento voltam para a fila. Se a
+  assinatura não conferir, o arquivo é apagado e nada é instalado.
+- **Agora não** esconde a faixa até a janela ser aberta de novo.
+
+Nas configurações, **Procurar atualizações** verifica na hora e **Avisar quando houver versão nova do
+Rusc** desliga a procura automática.
+
+Quem usa o zip ou o Scoop recebe só o aviso, com **Abrir página**: o instalador criaria uma segunda
+cópia. No Scoop, feche o Rusc na bandeja e use `scoop update rusc-downloader`.
+
+Depois de atualizar, recarregue a extensão no navegador (veja [Ativar a extensão](#ativar-a-extensão)).
 
 ### Vídeos (yt-dlp)
 
@@ -397,6 +446,8 @@ mudança vale na hora, sem botão de aplicar:
 - **Velocidade máxima (KiB/s)** e **Downloads ao mesmo tempo** (somando todas as filas), ambos com
   `0` = sem limite.
 - **Qualidade padrão dos vídeos** e **Procurar atualizações** dos componentes de vídeo.
+- **Procurar atualizações** e **Avisar quando houver versão nova do Rusc** (veja
+  [Atualizações do Rusc](#atualizações-do-rusc)).
 - **Capturar links copiados** (veja [Área de transferência](#área-de-transferência)).
 - **Verificar downloads com o Microsoft Defender** (veja
   [Segurança dos arquivos baixados](#segurança-dos-arquivos-baixados)).

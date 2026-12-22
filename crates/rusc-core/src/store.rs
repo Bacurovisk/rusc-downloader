@@ -745,6 +745,9 @@ impl Store {
         if let Some(v) = get("defender_scan")? {
             s.defender_scan = v != "0";
         }
+        if let Some(v) = get("update_check")? {
+            s.update_check = v != "0";
+        }
         Ok(s)
     }
 
@@ -762,6 +765,7 @@ impl Store {
                 u8::from(s.clipboard_monitor).to_string(),
             ),
             ("defender_scan", u8::from(s.defender_scan).to_string()),
+            ("update_check", u8::from(s.update_check).to_string()),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -989,6 +993,7 @@ mod tests {
             clipboard_monitor: true,
             video_quality: VideoQuality::P1080,
             defender_scan: false,
+            update_check: true,
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
         let changed = Settings {
@@ -997,6 +1002,7 @@ mod tests {
             clipboard_monitor: false,
             video_quality: VideoQuality::Audio,
             defender_scan: true,
+            update_check: false,
             ..d.clone()
         };
         s.save_settings(&changed).unwrap();

@@ -24,6 +24,15 @@ jobs:
             throw "A tag $env:GITHUB_REF_NAME não bate com a versão do Cargo.toml"
           }
 
+      # Sem isto, sairia uma versão que nunca mais consegue se atualizar.
+      - name: Conferir a chave das atualizações
+        env:
+          HAS_KEY: ${{ secrets.UPDATE_KEY != '' && secrets.UPDATE_KEY_PASSWORD != '' }}
+        run: |
+          if ($env:HAS_KEY -ne 'true' -or @(Get-Content crates/rusc-core/update.pub).Count -lt 2) {
+            throw 'Falta a chave das atualizações: rode installer\new-key.ps1 e siga as instruções dele'
+          }
+
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
@@ -33,6 +42,13 @@ jobs:
 
       - name: Testar o instalador
         run: ./installer/test.ps1
+
+      # O Rusc instalado só aceita a versão nova com esta assinatura.
+      - name: Assinar o instalador
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_KEY_PASSWORD }}
+        run: ./installer/sign.ps1
 
       # Prova pública de que os arquivos saíram deste commit
       # (gh attestation verify ARQUIVO -R Bacurovisk/rusc-downloader).

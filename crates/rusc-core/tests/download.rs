@@ -106,6 +106,7 @@ fn settings(dir: &Path) -> Settings {
         clipboard_monitor: true,
         video_quality: VideoQuality::P1080,
         defender_scan: false,
+        update_check: false,
     }
 }
 

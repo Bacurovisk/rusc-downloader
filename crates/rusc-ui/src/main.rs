@@ -10,13 +10,14 @@ slint::include_modules!();
 
 mod format;
 mod queues;
+mod update;
 mod video;
 
 use queues::View;
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MoveTo, PROTOCOL_VERSION,
-    QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ScanState, ServerMessage, Settings,
-    SettingsPatch, ToolsInfo, read_message, transport, write_message,
+    AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, MoveTo,
+    PROTOCOL_VERSION, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ScanState,
+    ServerMessage, Settings, SettingsPatch, ToolsInfo, read_message, transport, write_message,
 };
 use slint::{ModelRc, Weak};
 use std::cell::RefCell;
@@ -38,6 +39,7 @@ enum UiUpdate {
     /// Link copiado para oferecer (URL, nome do arquivo, é vídeo).
     Offer(String, String, bool),
     Tools(ToolsInfo),
+    AppUpdate(AppUpdate),
     /// Antivírus que está no lugar do Defender (se houver).
     Antivirus(Option<String>),
 }
@@ -155,6 +157,47 @@ fn main() -> anyhow::Result<()> {
         let tx = cmd_tx.clone();
         window.on_update_tools(move || {
             let _ = tx.send(Request::UpdateTools);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_set_update_check(move |on| {
+            let _ = tx.send(Request::SetSettings(SettingsPatch {
+                update_check: Some(on),
+                ..Default::default()
+            }));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_check_app_update(move || {
+            let _ = tx.send(Request::CheckAppUpdate);
+            if let Some(w) = weak.upgrade() {
+                update::forget_dismissal(&w);
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_install_app_update(move || {
+            let _ = tx.send(Request::InstallAppUpdate);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_open_update_page(move || {
+            if let Err(e) = open_with_system(update::PAGE) {
+                show_error(&weak, format!("Erro ao abrir o navegador: {e}"));
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_dismiss_app_update(move || {
+            if let Some(w) = weak.upgrade() {
+                update::dismiss(&w);
+            }
         });
     }
     {
@@ -358,6 +401,7 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::Remove(id) => VIEW.with_borrow_mut(|v| v.remove(&w, id)),
             UiUpdate::Antivirus(other) => w.set_other_antivirus(other.unwrap_or_default().into()),
             UiUpdate::Tools(t) => VIEW.with_borrow_mut(|v| v.set_tools(&w, t)),
+            UiUpdate::AppUpdate(u) => update::set(&w, u),
             UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| v.set_queues(&w, list)),
             UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| v.upsert_queue(&w, q)),
             UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| v.remove_queue(&w, id)),
@@ -369,6 +413,7 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
                 }
                 w.set_clipboard_monitor(s.clipboard_monitor);
                 w.set_defender_scan(s.defender_scan);
+                w.set_update_check(s.update_check);
                 w.set_video_quality(video::index_of(s.video_quality));
                 if !s.clipboard_monitor {
                     clear_offer(&w);
@@ -511,12 +556,17 @@ fn open_file(path: &str) -> std::io::Result<()> {
             "o arquivo não existe mais",
         ));
     }
+    open_with_system(path)
+}
+
+/// Arquivo no programa padrão, endereço no navegador padrão.
+fn open_with_system(target: &str) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(if cfg!(windows) {
         "explorer"
     } else {
         "xdg-open"
     });
-    cmd.arg(path).spawn().map(|_| ())
+    cmd.arg(target).spawn().map(|_| ())
 }
 
 /// Abre o Explorer na pasta do arquivo, com ele selecionado.
@@ -595,6 +645,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
             Request::GetSettings,
             Request::GetTools,
             Request::GetAntivirus,
+            Request::GetAppUpdate,
         ];
         let mut ok = true;
         for request in hello {
@@ -663,6 +714,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Queues(list) => apply(weak, UiUpdate::Queues(list)),
                 ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
                 ResponseData::Tools(t) => apply(weak, UiUpdate::Tools(t)),
+                ResponseData::AppUpdate(u) => apply(weak, UiUpdate::AppUpdate(u)),
                 ResponseData::Antivirus { replacing_defender } => {
                     apply(weak, UiUpdate::Antivirus(replacing_defender));
                 }
@@ -687,6 +739,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 apply(weak, UiUpdate::Offer(url, file_name, video));
             }
             Event::ToolsChanged { tools } => apply(weak, UiUpdate::Tools(tools)),
+            Event::AppUpdateChanged { update } => apply(weak, UiUpdate::AppUpdate(update)),
             // Tratado em `ipc_loop`.
             Event::ShuttingDown => {}
         },

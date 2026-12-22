@@ -80,8 +80,8 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "{#AppName}"; Flags
 Filename: "{app}\rusc-host.exe"; Parameters: "--install"; StatusMsg: "Registrando a captura pelo navegador..."; Flags: runhidden
 Filename: "{app}\rusc-core.exe"; Parameters: "--open"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: postinstall nowait skipifsilent
 Filename: "{#RepoUrl}#extens%C3%A3o-do-navegador-chrome-edge-e-brave"; Description: "Ver como ativar a captura pelo navegador"; Flags: postinstall shellexec nowait skipifsilent unchecked
-; Atualização silenciosa (winget): volta para a bandeja se estava aberto.
-Filename: "{app}\rusc-core.exe"; Flags: nowait; Check: ShouldRestartCore
+; Atualização silenciosa (winget ou pela janela do Rusc): volta se estava aberto.
+Filename: "{app}\rusc-core.exe"; Parameters: "{code:RestartParams}"; Flags: nowait; Check: ShouldRestartCore
 
 [UninstallRun]
 Filename: "{app}\rusc-host.exe"; Parameters: "--uninstall"; Flags: runhidden; RunOnceId: "browser-host"
@@ -112,6 +112,15 @@ end;
 function ShouldRestartCore: Boolean;
 begin
   Result := CoreWasRunning and WizardSilent;
+end;
+
+{ Pela janela do Rusc (/OPENWINDOW=1, veja crates\rusc-core\src\update.rs) ela
+  volta junto; senão, só o ícone na bandeja. }
+function RestartParams(Param: String): String;
+begin
+  Result := '';
+  if ExpandConstant('{param:OPENWINDOW|0}') = '1' then
+    Result := '--open';
 end;
 
 { A janela fecha sozinha quando o núcleo encerra, mas leva um instante. }

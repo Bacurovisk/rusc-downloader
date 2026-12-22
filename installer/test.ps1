@@ -65,8 +65,12 @@ Assert (Wait-Until { Test-Pipe }) 'núcleo abriu de novo'
 $before = (Get-Process rusc-core).Id
 Set-Content "$app\extension\antigo.js" 'x'
 Remove-ItemProperty $runKey 'Rusc Downloader'
-Assert ((Invoke-App $setup $silent) -eq 0) 'atualizou com o programa aberto'
+Assert ((Invoke-App $setup ($silent + '/OPENWINDOW=1')) -eq 0) 'atualizou com o programa aberto'
 Assert (Wait-Until { (Test-Running) -and (Get-Process rusc-core).Id -ne $before }) 'núcleo novo voltou para a bandeja'
+Assert ((Get-CimInstance Win32_Process -Filter "Name = 'rusc-core.exe'").CommandLine -like '*--open') 'volta com a janela'
+# Já cumpriu o papel; o resto do teste é só com o núcleo.
+Wait-Until { Get-Process rusc-ui -ErrorAction SilentlyContinue } | Out-Null
+Stop-Process -Name rusc-ui -Force -ErrorAction SilentlyContinue
 Assert (-not (Test-Path "$app\extension\antigo.js")) 'pasta da extensão renovada'
 Assert (-not (Get-Autostart)) 'atualização não religa o início com o Windows'
 Assert (Wait-Until { Test-Path "$data\rusc.db" }) 'dados preservados'

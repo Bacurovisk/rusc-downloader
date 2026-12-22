@@ -185,21 +185,9 @@ impl Tools {
         tool.source(&self.github)
     }
 
-    /// Versão mais nova publicada. O link "latest" do GitHub redireciona para
-    /// o da versão: basta ler o endereço, sem baixar nada.
+    /// Versão mais nova publicada.
     pub async fn latest_version(&self, tool: Tool) -> Result<String> {
-        let client = http::build_no_redirect_client()?;
-        let resp = client
-            .head(self.source(tool).zip_url)
-            .send()
-            .await
-            .context("não foi possível consultar o GitHub")?;
-        resp.headers()
-            .get(header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|l| resp.url().join(l).ok())
-            .and_then(|url| version_in(&url))
-            .with_context(|| format!("resposta inesperada do GitHub ({})", resp.status()))
+        latest_release(&self.source(tool).zip_url).await
     }
 
     /// Pasta em que o componente está: a do Rusc primeiro (só existe se o
@@ -257,8 +245,12 @@ impl Tools {
         let expected = fetch_sum(client, source).await?;
         let zip = self.dir.join(format!("{}.zip.tmp", tool.folder()));
         let result = async {
-            let actual = fetch_zip(client, &source.zip_url, &zip, &mut progress).await?;
-            if actual != expected {
+            let mut hash = Sha256::new();
+            fetch_file(client, &source.zip_url, &zip, &mut progress, |chunk| {
+                hash.update(chunk);
+            })
+            .await?;
+            if hash.finalize()[..] != expected {
                 bail!("o arquivo baixado não confere com o SHA-256 oficial; tente de novo");
             }
             let (dir, zip) = (self.dir.clone(), zip.clone());
@@ -268,6 +260,23 @@ impl Tools {
         let _ = tokio::fs::remove_file(&zip).await;
         result.with_context(|| format!("falha ao instalar o {}", tool.name()))
     }
+}
+
+/// Versão para a qual aponta um link `.../releases/latest/download/...` do
+/// GitHub. Ele redireciona para o da versão: basta ler o endereço, sem baixar nada.
+pub(crate) async fn latest_release(url: &str) -> Result<String> {
+    let client = http::build_no_redirect_client()?;
+    let resp = client
+        .head(url)
+        .send()
+        .await
+        .context("não foi possível consultar o GitHub")?;
+    resp.headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|l| resp.url().join(l).ok())
+        .and_then(|url| version_in(&url))
+        .with_context(|| format!("resposta inesperada do GitHub ({})", resp.status()))
 }
 
 /// `.../releases/download/v2.9.9/arquivo.zip` → `2.9.9`.
@@ -311,22 +320,25 @@ pub async fn version(exe: &Path) -> Option<String> {
 
 /// SHA-256 publicado para o arquivo.
 async fn fetch_sum(client: &Client, source: &Source) -> Result<[u8; 32]> {
-    let resp = client
-        .get(&source.sums_url)
-        .send()
+    let text = fetch_text(client, &source.sums_url, MAX_SUMS)
         .await
-        .and_then(reqwest::Response::error_for_status)
         .context("não foi possível obter as somas SHA-256")?;
+    parse_sum(&text, &source.file)
+        .ok_or_else(|| anyhow!("SHA-256 de {} não publicado", source.file))
+}
+
+/// Baixa um texto pequeno; recusa se passar de `max` bytes.
+pub(crate) async fn fetch_text(client: &Client, url: &str, max: usize) -> Result<String> {
+    let resp = client.get(url).send().await?.error_for_status()?;
     let mut body = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk?);
-        if body.len() > MAX_SUMS {
-            bail!("arquivo de somas SHA-256 inesperado");
+        if body.len() > max {
+            bail!("arquivo grande demais");
         }
     }
-    parse_sum(&String::from_utf8_lossy(&body), &source.file)
-        .ok_or_else(|| anyhow!("SHA-256 de {} não publicado", source.file))
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Acha a soma do arquivo no formato `soma  nome` ou, se o texto trouxer uma
@@ -365,13 +377,15 @@ fn parse_hex(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Baixa para o disco (sem acumular na RAM) e devolve o SHA-256.
-async fn fetch_zip(
+/// Baixa para o disco, sem acumular na RAM. `check` recebe cada pedaço, para
+/// quem chamou conferir o conteúdo.
+pub(crate) async fn fetch_file(
     client: &Client,
     url: &str,
     to: &Path,
     progress: &mut impl FnMut(u64, u64),
-) -> Result<[u8; 32]> {
+    mut check: impl FnMut(&[u8]),
+) -> Result<()> {
     use tokio::io::AsyncWriteExt;
     let resp = client
         .get(url)
@@ -383,19 +397,18 @@ async fn fetch_zip(
     let mut file = tokio::fs::File::create(to)
         .await
         .with_context(|| format!("não foi possível criar {}", to.display()))?;
-    let mut hash = Sha256::new();
     let mut done = 0u64;
     progress(0, total);
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("a conexão caiu durante o download")?;
-        hash.update(&chunk);
+        check(&chunk);
         file.write_all(&chunk).await.context("falha ao gravar")?;
         done += chunk.len() as u64;
         progress(done, total);
     }
     file.flush().await.context("falha ao gravar")?;
-    Ok(hash.finalize().into())
+    Ok(())
 }
 
 /// Extrai para uma pasta nova e só no fim a põe no lugar da antiga.

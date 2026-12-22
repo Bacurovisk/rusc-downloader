@@ -193,6 +193,14 @@ async fn dispatch(
             Request::GetTools => ResponseData::Tools(engine.tools_info().await),
             Request::InstallTools => ResponseData::Tools(engine.install_tools()?),
             Request::UpdateTools => ResponseData::Tools(engine.update_tools()?),
+            Request::GetAppUpdate => ResponseData::AppUpdate(engine.app_update()),
+            Request::CheckAppUpdate => {
+                // Pode levar segundos: o resultado vai num evento.
+                let checking = engine.clone();
+                tokio::spawn(async move { checking.check_app_update().await });
+                ResponseData::AppUpdate(engine.app_update())
+            }
+            Request::InstallAppUpdate => ResponseData::AppUpdate(engine.install_app_update()?),
             Request::ShowWindow => {
                 crate::window::open(engine);
                 ResponseData::Ok

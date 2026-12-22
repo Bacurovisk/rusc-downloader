@@ -149,6 +149,27 @@ pub struct ToolsInfo {
     pub error: Option<String>,
 }
 
+/// Versão nova do próprio Rusc.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppUpdate {
+    /// Versão em uso.
+    pub current: String,
+    /// Versão mais nova publicada, se for mais nova que a em uso.
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub check: UpdateCheck,
+    /// O Rusc pode se atualizar sozinho. `false` no zip e no Scoop: só avisa.
+    #[serde(default)]
+    pub can_install: bool,
+    /// Download do instalador em andamento (completo = instalador aberto).
+    #[serde(default)]
+    pub installing: Option<ToolProgress>,
+    /// Por que a última tentativa falhou.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Verificação de um arquivo concluído com o Microsoft Defender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -386,6 +407,9 @@ pub struct Settings {
     /// Verificar cada download concluído com o Microsoft Defender.
     #[serde(default)]
     pub defender_scan: bool,
+    /// Procurar versões novas do próprio Rusc ao abrir e uma vez por dia.
+    #[serde(default = "yes")]
+    pub update_check: bool,
 }
 
 fn yes() -> bool {
@@ -411,6 +435,8 @@ pub struct SettingsPatch {
     pub video_quality: Option<VideoQuality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defender_scan: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_check: Option<bool>,
 }
 
 /// Pedido de um cliente. Formato JSON:
@@ -481,6 +507,13 @@ pub enum Request {
     InstallTools,
     /// Verifica se há versão nova dos componentes e, só nesse caso, baixa.
     UpdateTools,
+    /// Situação da versão do próprio Rusc.
+    GetAppUpdate,
+    /// Procura agora uma versão nova do Rusc, sem baixar nada.
+    CheckAppUpdate,
+    /// Baixa a versão nova do Rusc, confere a assinatura e abre o instalador.
+    /// Só a pedido do usuário.
+    InstallAppUpdate,
     /// Mostra a janela (abre `rusc-ui` se nenhuma estiver conectada).
     ShowWindow,
     /// Encerra o núcleo (salvando o progresso).
@@ -509,6 +542,7 @@ pub enum ResponseData {
     Queue(QueueInfo),
     Queues(Vec<QueueInfo>),
     Tools(ToolsInfo),
+    AppUpdate(AppUpdate),
     Antivirus {
         /// Antivírus que está no lugar do Defender. `None` = o Defender pode ser usado.
         replacing_defender: Option<String>,
@@ -554,6 +588,10 @@ pub enum Event {
     /// Os componentes de vídeo mudaram (instalação, andamento ou erro).
     ToolsChanged {
         tools: ToolsInfo,
+    },
+    /// A situação da versão do Rusc mudou (versão nova, andamento ou erro).
+    AppUpdateChanged {
+        update: AppUpdate,
     },
     /// O núcleo está encerrando (ex.: "Sair" na bandeja); a janela deve fechar.
     ShuttingDown,
@@ -667,6 +705,11 @@ mod tests {
                 },
             },
             ServerMessage::ok(3, ResponseData::Tools(ToolsInfo::default())),
+            ServerMessage::Event {
+                event: Event::AppUpdateChanged {
+                    update: AppUpdate::default(),
+                },
+            },
         ];
         for m in msgs {
             let json = serde_json::to_string(&m).unwrap();
@@ -769,12 +812,13 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_turn_clipboard_on() {
+    fn old_settings_turn_new_options_on() {
         let s: Settings = serde_json::from_str(
             r#"{"download_dir":"d","max_concurrent":3,"default_connections":8,"speed_limit":0}"#,
         )
         .unwrap();
         assert!(s.clipboard_monitor);
+        assert!(s.update_check);
         let p: SettingsPatch = serde_json::from_str(r#"{"clipboard_monitor":false}"#).unwrap();
         assert_eq!(p.clipboard_monitor, Some(false));
     }

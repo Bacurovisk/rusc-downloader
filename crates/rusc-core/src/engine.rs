@@ -23,9 +23,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, QueueInfo, ScanState, Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo,
-    UpdateCheck, VideoQuality,
+    AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo,
+    QueueConfig, QueueId, QueueInfo, ScanState, Settings, SettingsPatch, ToolProgress, ToolUpdate,
+    ToolsInfo, UpdateCheck, VideoQuality,
 };
 use std::collections::HashMap;
 use std::fs::File;
@@ -48,6 +48,7 @@ use crate::ratelimit::RateLimiter;
 use crate::segment::{self, Segment};
 use crate::store::{DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store};
 use crate::tools::{self, Tool, Tools};
+use crate::update::{self, Updater};
 use crate::video;
 
 /// Máximo de conexões por download.
@@ -67,7 +68,7 @@ const SCHEDULE_MAX_SLEEP: Duration = Duration::from_secs(5 * 60);
 /// Folga ao acordar no início/fim de um horário: garante que o relógio já
 /// virou o minuto quando a conferência rodar.
 const SCHEDULE_MARGIN: Duration = Duration::from_millis(250);
-/// Primeira procura por versões novas dos componentes: logo depois de abrir,
+/// Primeira procura por versões novas (do Rusc e dos componentes): logo depois de abrir,
 /// sem disputar com a inicialização.
 const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(10);
 /// Depois, uma vez por dia (há quem nunca desligue o PC).
@@ -136,6 +137,7 @@ struct Inner {
     /// Oferta à espera da janela que está abrindo (entregue no `Hello` dela).
     pending_offer: Mutex<Option<(Instant, Event)>>,
     tools: Mutex<ToolsState>,
+    app_update: Mutex<AppUpdateState>,
     /// `MpCmdRun.exe` a usar no lugar do que está instalado (testes).
     defender: Mutex<Option<PathBuf>>,
     /// Uma verificação por vez: o Defender já usa bastante disco e CPU.
@@ -152,6 +154,34 @@ struct ToolsState {
     check: UpdateCheck,
     installing: Option<ToolProgress>,
     error: Option<String>,
+}
+
+/// Versão do próprio Rusc.
+#[derive(Default)]
+struct AppUpdateState {
+    /// `None` = nunca procura (testes).
+    updater: Option<Updater>,
+    /// Versão mais nova publicada, na última verificação.
+    latest: Option<String>,
+    check: UpdateCheck,
+    installing: Option<ToolProgress>,
+    error: Option<String>,
+}
+
+impl AppUpdateState {
+    fn info(&self) -> AppUpdate {
+        AppUpdate {
+            current: update::CURRENT.to_owned(),
+            latest: self
+                .latest
+                .clone()
+                .filter(|v| tools::is_newer(v, update::CURRENT)),
+            check: self.check,
+            can_install: self.updater.as_ref().is_some_and(Updater::can_install),
+            installing: self.installing.clone(),
+            error: self.error.clone(),
+        }
+    }
 }
 
 impl ToolsState {
@@ -212,6 +242,7 @@ impl Engine {
             clipboard_monitor: true,
             video_quality: VideoQuality::default(),
             defender_scan: false,
+            update_check: true,
         }
     }
 
@@ -242,6 +273,7 @@ impl Engine {
                     installing: None,
                     error: None,
                 }),
+                app_update: Mutex::new(AppUpdateState::default()),
                 defender: Mutex::new(None),
                 scanning: tokio::sync::Mutex::new(()),
             }),
@@ -265,6 +297,8 @@ impl Engine {
         self.inner.schedule();
         let updates = self.clone();
         tokio::spawn(async move { updates.watch_updates().await });
+        let app = self.clone();
+        tokio::spawn(async move { app.watch_app_update().await });
         let this = self.clone();
         // Dorme até o próximo início ou fim de horário de alguma fila (no
         // máximo `SCHEDULE_MAX_SLEEP`); acorda antes se uma fila mudar.
@@ -925,6 +959,120 @@ impl Engine {
         Ok(self.inner.tools_info())
     }
 
+    /// Define como procurar versões novas do Rusc (antes de [`Engine::start`]).
+    pub fn set_updater(&self, updater: Updater) {
+        lock(&self.inner.app_update).updater = Some(updater);
+    }
+
+    pub fn app_update(&self) -> AppUpdate {
+        lock(&self.inner.app_update).info()
+    }
+
+    /// Pergunta ao GitHub se há versão nova do Rusc, sem baixar nada. `false`
+    /// se não deu para saber.
+    pub async fn check_app_update(&self) -> bool {
+        let inner = &self.inner;
+        let updater = {
+            let mut state = lock(&inner.app_update);
+            let Some(updater) = state.updater.clone() else {
+                return false;
+            };
+            if state.installing.is_some() {
+                return true;
+            }
+            state.check = UpdateCheck::Checking;
+            state.error = None;
+            updater
+        };
+        inner.emit_app_update();
+        let result = updater.latest().await;
+        let ok = result.is_ok();
+        {
+            let mut state = lock(&inner.app_update);
+            match result {
+                Ok(v) => {
+                    state.latest = Some(v);
+                    state.check = UpdateCheck::Done;
+                }
+                Err(e) => {
+                    warn!("falha ao procurar versão nova do Rusc: {e:#}");
+                    state.check = UpdateCheck::Failed;
+                }
+            }
+        }
+        inner.emit_app_update();
+        ok
+    }
+
+    /// Verificação automática: ao abrir o Rusc e depois uma vez por dia.
+    async fn watch_app_update(&self) {
+        let mut wait = UPDATE_FIRST_CHECK;
+        let mut first = true;
+        loop {
+            tokio::select! {
+                _ = self.inner.stop.cancelled() => return,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            if std::mem::take(&mut first) {
+                let state = lock(&self.inner.app_update);
+                match &state.updater {
+                    None => return,
+                    // O instalador que acabou de atualizar o Rusc, se houver.
+                    Some(u) if state.installing.is_none() => u.clean_up(),
+                    Some(_) => {}
+                }
+            }
+            wait = if self.settings().update_check && self.check_app_update().await {
+                UPDATE_INTERVAL
+            } else {
+                UPDATE_RETRY
+            };
+        }
+    }
+
+    /// Baixa a versão nova do Rusc e abre o instalador (o usuário pediu na
+    /// janela). Continua em segundo plano; o andamento vai em
+    /// [`Event::AppUpdateChanged`].
+    pub fn install_app_update(&self) -> Result<AppUpdate> {
+        let (updater, version) = {
+            let mut state = lock(&self.inner.app_update);
+            if state.installing.is_some() {
+                bail!("a atualização já está em andamento");
+            }
+            let version = state
+                .info()
+                .latest
+                .context("o Rusc já está na versão mais recente")?;
+            let updater = state
+                .updater
+                .clone()
+                .filter(Updater::can_install)
+                .context("esta cópia do Rusc não se atualiza sozinha")?;
+            state.installing = Some(app_progress(&version, 0, 0));
+            state.error = None;
+            (updater, version)
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                r = inner.run_app_update(&updater, &version) => r,
+                // O instalador pediu para encerrar (ou o usuário saiu).
+                _ = inner.stop.cancelled() => return,
+            };
+            {
+                let mut state = lock(&inner.app_update);
+                state.installing = None;
+                state.error = result.err().map(|e| {
+                    warn!("falha ao atualizar o Rusc: {e:#}");
+                    format!("{e:#}")
+                });
+            }
+            inner.emit_app_update();
+        });
+        self.inner.emit_app_update();
+        Ok(self.app_update())
+    }
+
     pub fn set_settings(&self, patch: SettingsPatch) -> Result<Settings> {
         let new = {
             let mut s = lock(&self.inner.settings);
@@ -952,6 +1100,9 @@ impl Engine {
             if let Some(on) = patch.defender_scan {
                 s.defender_scan = on;
             }
+            if let Some(on) = patch.update_check {
+                s.update_check = on;
+            }
             s.clone()
         };
         self.inner.store.save_settings(&new)?;
@@ -967,6 +1118,14 @@ impl Engine {
     }
 }
 
+fn app_progress(version: &str, downloaded: u64, total: u64) -> ToolProgress {
+    ToolProgress {
+        name: format!("Rusc Downloader {version}"),
+        downloaded,
+        total,
+    }
+}
+
 fn not_found(id: DownloadId) -> anyhow::Error {
     anyhow!("download {id} não encontrado")
 }
@@ -977,6 +1136,19 @@ fn validate_url(s: &str) -> Result<Url> {
         bail!("só links http:// e https:// são suportados por enquanto");
     }
     Ok(url)
+}
+
+/// Repassa o andamento (baixados, total) no máximo duas vezes por segundo,
+/// sem perder o último.
+fn throttled(mut emit: impl FnMut(u64, u64)) -> impl FnMut(u64, u64) {
+    let mut last: Option<Instant> = None;
+    move |downloaded, total| {
+        let done = total > 0 && downloaded == total;
+        if done || last.is_none_or(|t| t.elapsed() >= TICK / 2) {
+            last = Some(Instant::now());
+            emit(downloaded, total);
+        }
+    }
 }
 
 async fn remove_if_exists(p: &Path) {
@@ -1032,6 +1204,25 @@ impl Inner {
         });
     }
 
+    fn emit_app_update(&self) {
+        let update = lock(&self.app_update).info();
+        let _ = self.events.send(Event::AppUpdateChanged { update });
+    }
+
+    /// Só volta se algo der errado: quando dá certo, o instalador encerra este
+    /// processo antes de terminar.
+    async fn run_app_update(&self, updater: &Updater, version: &str) -> Result<()> {
+        info!("baixando o Rusc {version}");
+        let progress = throttled(|downloaded, total| {
+            lock(&self.app_update).installing = Some(app_progress(version, downloaded, total));
+            self.emit_app_update();
+        });
+        let setup = updater.download(&self.client, version, progress).await?;
+        info!("assinatura conferida; abrindo o instalador");
+        let status = updater.launch(&setup)?.wait().await?;
+        bail!("o instalador terminou sem atualizar ({status})")
+    }
+
     /// Pergunta as versões aos programas. `false` se não soube a do yt-dlp.
     async fn refresh_versions(&self) -> bool {
         for tool in Tool::UPDATABLE {
@@ -1067,26 +1258,16 @@ impl Inner {
     async fn install_all(&self, tools: &Tools, list: &[Tool]) -> Result<()> {
         for &tool in list {
             info!("instalando {}", tool.name());
-            let mut last: Option<Instant> = None;
+            let progress = throttled(|downloaded, total| {
+                lock(&self.tools).installing = Some(ToolProgress {
+                    name: tool.name().to_owned(),
+                    downloaded,
+                    total,
+                });
+                self.emit_tools();
+            });
             tools
-                .install(
-                    &self.client,
-                    tool,
-                    &tools.source(tool),
-                    |downloaded, total| {
-                        let done = total > 0 && downloaded == total;
-                        if !done && last.is_some_and(|t| t.elapsed() < TICK / 2) {
-                            return;
-                        }
-                        last = Some(Instant::now());
-                        lock(&self.tools).installing = Some(ToolProgress {
-                            name: tool.name().to_owned(),
-                            downloaded,
-                            total,
-                        });
-                        self.emit_tools();
-                    },
-                )
+                .install(&self.client, tool, &tools.source(tool), progress)
                 .await?;
         }
         Ok(())

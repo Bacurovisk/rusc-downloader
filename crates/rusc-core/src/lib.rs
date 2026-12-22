@@ -8,6 +8,7 @@
 //! * [`ratelimit::RateLimiter`]: limite global de velocidade.
 //! * [`server`]: atende clientes (interface, extensão) pelo protocolo `rusc-ipc`.
 //! * [`video`]: vídeos pelo yt-dlp; [`tools`]: obtém o yt-dlp, o ffmpeg e o Deno.
+//! * [`update`]: versões novas do próprio Rusc, com assinatura conferida.
 //! * [`mark`]: Mark-of-the-Web; [`defender`]: verificação com o Microsoft Defender.
 //! * [`proc`]: programas externos sem console e sem deixar órfãos.
 //! * [`window`]: abre ou traz para a frente a janela (`rusc-ui`).
@@ -29,6 +30,7 @@ pub mod segment;
 pub mod server;
 pub mod store;
 pub mod tools;
+pub mod update;
 pub mod video;
 pub mod window;
 

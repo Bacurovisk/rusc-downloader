@@ -80,6 +80,63 @@ component SettingRow inherits HorizontalLayout {
     @children
 }
 
+// Faixa azul: oferece baixar algo e depois mostra o andamento.
+component NewsBanner inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> busy;
+    in property <float> progress;
+    in property <string> action;
+    in property <bool> action-enabled;
+    callback accepted;
+    callback dismissed;
+    background: #1f6feb20;
+    border-width: 1px;
+    border-color: #1f6feb80;
+    border-radius: 4px;
+
+    HorizontalBox {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.title;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            if root.busy: ProgressIndicator {
+                progress: root.progress;
+                height: 6px;
+            }
+
+            Text {
+                text: root.detail;
+                font-size: 11px;
+                color: #808080;
+                overflow: elide;
+            }
+        }
+
+        if !root.busy: Button {
+            text: root.action;
+            primary: true;
+            enabled: root.action-enabled;
+            clicked => {
+                root.accepted();
+            }
+        }
+
+        if !root.busy: Button {
+            text: "Agora não";
+            clicked => {
+                root.dismissed();
+            }
+        }
+    }
+}
+
 export struct DownloadItem {
     id: int,
     name: string,
@@ -126,7 +183,7 @@ export component MainWindow inherits Window {
     preferred-width: 820px;
     preferred-height: 520px;
     min-width: 560px;
-    min-height: 380px;
+    min-height: 440px;
 
     in property <[DownloadItem]> downloads;
     // Avisos e erros do rodapé (vazio = tudo bem: aparece o resumo da fila).
@@ -167,6 +224,19 @@ export component MainWindow inherits Window {
     // "yt-dlp 2026.12.12 · versão mais recente" (vazio = não instalado).
     in property <string> ytdlp-text;
 
+    // Versão nova do próprio Rusc.
+    in-out property <bool> update-check: true;
+    in property <bool> app-visible;
+    in property <bool> app-installing;
+    in property <bool> app-checking;
+    // Esta cópia se atualiza sozinha (senão, só abre a página).
+    in property <bool> app-can-install;
+    in property <string> app-title;
+    in property <string> app-detail;
+    in property <float> app-progress;
+    // "versão 0.1.0 · versão mais recente".
+    in property <string> app-version-text;
+
     // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
     in property <[QueueItem]> queues;
     in property <[string]> queue-choices: ["Todas as filas"];
@@ -181,6 +251,11 @@ export component MainWindow inherits Window {
     callback install-tools();
     callback dismiss-tools();
     callback update-tools();
+    callback set-update-check(bool);
+    callback check-app-update();
+    callback install-app-update();
+    callback open-update-page();
+    callback dismiss-app-update();
     callback set-clipboard-monitor(bool);
     callback set-defender-scan(bool);
     callback scan(int);
@@ -292,56 +367,43 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Faixa dos componentes de vídeo: nada é baixado sem o clique.
-        if root.tools-visible: Rectangle {
-            background: #1f6feb20;
-            border-width: 1px;
-            border-color: #1f6feb80;
-            border-radius: 4px;
-
-            HorizontalBox {
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 4px;
-                    Text {
-                        text: root.tools-title;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
-
-                    if root.tools-installing: ProgressIndicator {
-                        progress: root.tools-progress;
-                        height: 6px;
-                    }
-
-                    Text {
-                        text: root.tools-detail;
-                        font-size: 11px;
-                        color: #808080;
-                        overflow: elide;
-                    }
+        // Versão nova do Rusc: nada é baixado sem o clique.
+        if root.app-visible: NewsBanner {
+            title: root.app-title;
+            detail: root.app-detail;
+            busy: root.app-installing;
+            progress: root.app-progress;
+            action: root.app-can-install ? "Atualizar" : "Abrir página";
+            action-enabled: !root.app-checking;
+            accepted => {
+                if (root.app-can-install) {
+                    root.install-app-update();
+                } else {
+                    root.open-update-page();
                 }
+            }
+            dismissed => {
+                root.dismiss-app-update();
+            }
+        }
 
-                if !root.tools-installing: Button {
-                    text: root.tools-update ? "Atualizar" : "Baixar componentes";
-                    primary: true;
-                    enabled: !root.tools-checking;
-                    clicked => {
-                        if (root.tools-update) {
-                            root.update-tools();
-                        } else {
-                            root.install-tools();
-                        }
-                    }
+        // Componentes de vídeo que faltam ou têm versão nova: idem.
+        if root.tools-visible: NewsBanner {
+            title: root.tools-title;
+            detail: root.tools-detail;
+            busy: root.tools-installing;
+            progress: root.tools-progress;
+            action: root.tools-update ? "Atualizar" : "Baixar componentes";
+            action-enabled: !root.tools-checking;
+            accepted => {
+                if (root.tools-update) {
+                    root.update-tools();
+                } else {
+                    root.install-tools();
                 }
-
-                if !root.tools-installing: Button {
-                    text: "Agora não";
-                    clicked => {
-                        root.dismiss-tools();
-                    }
-                }
+            }
+            dismissed => {
+                root.dismiss-tools();
             }
         }
 
@@ -603,6 +665,28 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.update-tools();
                         }
+                    }
+                }
+
+                SettingRow {
+                    label: "Rusc Downloader";
+                    note: root.app-version-text;
+                    Button {
+                        width: 170px;
+                        text: "Procurar atualizações";
+                        enabled: !root.app-installing && !root.app-checking;
+                        clicked => {
+                            root.check-app-update();
+                        }
+                    }
+                }
+
+                CheckBox {
+                    height: 32px;
+                    text: "Avisar quando houver versão nova do Rusc";
+                    checked <=> root.update-check;
+                    toggled => {
+                        root.set-update-check(self.checked);
                     }
                 }
 

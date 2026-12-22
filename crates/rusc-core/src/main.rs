@@ -28,6 +28,7 @@ mod tray;
 
 use anyhow::{Context, Result};
 use rusc_core::tools::Tools;
+use rusc_core::update::Updater;
 use rusc_core::{Engine, Store, http, server};
 use rusc_ipc::transport::{self, Listener};
 use rusc_ipc::{Request, RequestEnvelope, ServerMessage, read_message, write_message};
@@ -111,6 +112,7 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     let store = Store::open(&dir.join("rusc.db"))?;
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
     engine.set_tools(Tools::new(dir.join("tools")));
+    engine.set_updater(Updater::new(dir.join("update")));
     engine.start()?;
     #[cfg(windows)]
     if let Err(e) = clipwatch::start(ClipboardActions(engine.clone())) {

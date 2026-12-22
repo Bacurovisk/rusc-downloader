@@ -1,7 +1,7 @@
 //! Vídeo na janela: qualidades dos seletores e a faixa dos componentes.
 
 use crate::{MainWindow, format};
-use rusc_ipc::{DownloadInfo, DownloadStatus, ToolsInfo, UpdateCheck, VideoQuality};
+use rusc_ipc::{DownloadInfo, DownloadStatus, ToolProgress, ToolsInfo, UpdateCheck, VideoQuality};
 
 /// Seletor ao adicionar: 0 = automático/padrão, 1 em diante = [`VideoQuality::ALL`].
 pub fn quality_of_mode(mode: i32) -> Option<VideoQuality> {
@@ -34,16 +34,21 @@ pub fn show_tools(w: &MainWindow, t: &ToolsInfo, needed: bool, news: bool) {
     let (title, detail) = texts(t);
     w.set_tools_title(title.into());
     w.set_tools_detail(detail.into());
-    w.set_tools_progress(match &t.installing {
-        Some(p) if p.total > 0 => (p.downloaded as f64 / p.total as f64) as f32,
-        _ => 0.0,
-    });
+    w.set_tools_progress(fraction(t.installing.as_ref()));
     let offer = if is_update {
         news && !t.updates.is_empty()
     } else {
         needed
     };
     w.set_tools_visible(t.installing.is_some() || offer);
+}
+
+/// Andamento para a barra (0 enquanto não se sabe o total).
+pub fn fraction(p: Option<&ToolProgress>) -> f32 {
+    match p {
+        Some(p) if p.total > 0 => (p.downloaded as f64 / p.total as f64) as f32,
+        _ => 0.0,
+    }
 }
 
 /// Rodapé: versão do yt-dlp e resultado da última verificação.
@@ -110,7 +115,7 @@ fn texts(t: &ToolsInfo) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusc_ipc::{ToolProgress, ToolUpdate};
+    use rusc_ipc::ToolUpdate;
 
     #[test]
     fn selectors() {
