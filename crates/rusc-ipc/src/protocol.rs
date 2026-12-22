@@ -348,6 +348,60 @@ impl Schedule {
     }
 }
 
+/// O que fazer com o PC quando uma fila termina.
+///
+/// A ordem é a da prioridade: se duas filas terminam juntas, vale a maior.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishAction {
+    #[default]
+    Nothing,
+    Sleep,
+    Hibernate,
+    Shutdown,
+}
+
+impl FinishAction {
+    pub const ALL: [Self; 4] = [Self::Nothing, Self::Sleep, Self::Hibernate, Self::Shutdown];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nothing => "nothing",
+            Self::Sleep => "sleep",
+            Self::Hibernate => "hibernate",
+            Self::Shutdown => "shutdown",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.as_str() == s)
+    }
+}
+
+/// Uma fila terminou e a ação dela está em contagem regressiva.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishCountdown {
+    pub queue_id: QueueId,
+    /// Nome da fila, para exibir.
+    pub queue: String,
+    pub action: FinishAction,
+    /// Segundos que faltam.
+    pub seconds: u32,
+}
+
+/// Situação da ação ao terminar uma fila.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishInfo {
+    /// Contagem em andamento. Dá para cancelar com [`Request::CancelFinish`].
+    #[serde(default)]
+    pub countdown: Option<FinishCountdown>,
+    /// A última ação falhou: qual e por quê.
+    #[serde(default)]
+    pub error: Option<(FinishAction, String)>,
+}
+
 /// Configuração de uma fila (para criar ou alterar).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueConfig {
@@ -356,6 +410,9 @@ pub struct QueueConfig {
     pub max_concurrent: u32,
     #[serde(default)]
     pub schedule: Schedule,
+    /// O que fazer com o PC quando os downloads desta fila acabarem.
+    #[serde(default)]
+    pub on_finish: FinishAction,
 }
 
 /// Estado de uma fila como visto pelos clientes.
@@ -371,6 +428,8 @@ pub struct QueueInfo {
     /// Aberta fora do horário por "Iniciar agora" (vale até o próximo início
     /// ou fim de horário).
     pub forced: bool,
+    #[serde(default)]
+    pub on_finish: FinishAction,
 }
 
 /// Para onde mover um download dentro da própria fila.
@@ -485,6 +544,10 @@ pub enum Request {
     StartQueueNow {
         id: QueueId,
     },
+    /// Situação da ação ao terminar uma fila.
+    GetFinish,
+    /// Cancela a contagem regressiva (ou dispensa o erro da última ação).
+    CancelFinish,
     /// Move o download para outra fila (entra no fim dela).
     MoveToQueue {
         id: DownloadId,
@@ -543,6 +606,7 @@ pub enum ResponseData {
     Queues(Vec<QueueInfo>),
     Tools(ToolsInfo),
     AppUpdate(AppUpdate),
+    Finish(FinishInfo),
     Antivirus {
         /// Antivírus que está no lugar do Defender. `None` = o Defender pode ser usado.
         replacing_defender: Option<String>,
@@ -572,6 +636,11 @@ pub enum Event {
     },
     QueueRemoved {
         id: QueueId,
+    },
+    /// Uma fila com ação ao terminar acabou: contagem regressiva (um evento
+    /// por segundo), cancelamento ou erro.
+    FinishChanged {
+        finish: FinishInfo,
     },
     /// Pede para a janela aparecer na frente (ex.: clique duplo no ícone da bandeja).
     ShowWindow,
@@ -706,6 +775,19 @@ mod tests {
             },
             ServerMessage::ok(3, ResponseData::Tools(ToolsInfo::default())),
             ServerMessage::Event {
+                event: Event::FinishChanged {
+                    finish: FinishInfo {
+                        countdown: Some(FinishCountdown {
+                            queue_id: 2,
+                            queue: "Noite".into(),
+                            action: FinishAction::Sleep,
+                            seconds: 60,
+                        }),
+                        error: Some((FinishAction::Shutdown, "erro".into())),
+                    },
+                },
+            },
+            ServerMessage::Event {
                 event: Event::AppUpdateChanged {
                     update: AppUpdate::default(),
                 },
@@ -751,6 +833,15 @@ mod tests {
         // Agendamento é opcional ao criar.
         let c: QueueConfig = serde_json::from_str(r#"{"name":"x","max_concurrent":1}"#).unwrap();
         assert!(!c.schedule.enabled);
+        assert_eq!(c.on_finish, FinishAction::Nothing);
+        let c: QueueConfig =
+            serde_json::from_str(r#"{"name":"x","max_concurrent":1,"on_finish":"shutdown"}"#)
+                .unwrap();
+        assert_eq!(c.on_finish, FinishAction::Shutdown);
+        for a in FinishAction::ALL {
+            assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
+            assert_eq!(FinishAction::parse(a.as_str()), Some(a));
+        }
     }
 
     #[test]

@@ -175,6 +175,8 @@ export struct QueueForm {
     stop: string,
     // Segunda a domingo.
     days: [bool],
+    // Ao terminar: 0 = nada, 1 = suspender, 2 = hibernar, 3 = desligar o PC.
+    on-finish: int,
 }
 
 export component MainWindow inherits Window {
@@ -237,6 +239,11 @@ export component MainWindow inherits Window {
     // "versão 0.1.0 · versão mais recente".
     in property <string> app-version-text;
 
+    // Ação ao terminar uma fila: contagem regressiva ou erro (vazio = sem faixa).
+    in property <string> finish-title;
+    in property <string> finish-detail;
+    in property <bool> finish-counting;
+
     // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
     in property <[QueueItem]> queues;
     in property <[string]> queue-choices: ["Todas as filas"];
@@ -275,6 +282,8 @@ export component MainWindow inherits Window {
     callback save-queue(QueueForm);
     callback delete-queue(int);
     callback start-queue-now();
+    // Cancela a contagem regressiva ou dispensa o erro.
+    callback cancel-finish();
     callback move-to-queue(int, int);
     // Vez na fila: 0 = primeiro, 1 = antes, 2 = depois, 3 = último.
     callback reorder(int, int);
@@ -314,6 +323,42 @@ export component MainWindow inherits Window {
                 clicked => {
                     root.editing-queue = false;
                     root.show-settings = !root.show-settings;
+                }
+            }
+        }
+
+        // O PC vai suspender, hibernar ou desligar: dá tempo de cancelar.
+        if root.finish-title != "": Rectangle {
+            background: #d9730d30;
+            border-width: 1px;
+            border-color: #d9730d;
+            border-radius: 4px;
+
+            HorizontalBox {
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.finish-title;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.finish-detail;
+                        font-size: 11px;
+                        color: #808080;
+                        overflow: elide;
+                    }
+                }
+
+                Button {
+                    text: root.finish-counting ? "Cancelar" : "Fechar";
+                    primary: root.finish-counting;
+                    clicked => {
+                        root.cancel-finish();
+                    }
                 }
             }
         }
@@ -792,6 +837,29 @@ export component MainWindow inherits Window {
 
                     Rectangle {
                         horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    Text {
+                        text: "Ao terminar a fila:";
+                        vertical-alignment: center;
+                    }
+
+                    ComboBox {
+                        width: 170px;
+                        model: ["Não fazer nada", "Suspender o PC", "Hibernar o PC", "Desligar o PC"];
+                        current-index <=> root.form.on-finish;
+                    }
+
+                    Text {
+                        text: root.form.on-finish == 0 ? "" : "com aviso de 1 minuto para cancelar";
+                        font-size: 11px;
+                        color: #808080;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
                     }
                 }
 

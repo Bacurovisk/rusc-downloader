@@ -11,6 +11,7 @@
 //! * [`update`]: versões novas do próprio Rusc, com assinatura conferida.
 //! * [`mark`]: Mark-of-the-Web; [`defender`]: verificação com o Microsoft Defender.
 //! * [`proc`]: programas externos sem console e sem deixar órfãos.
+//! * [`power`]: suspende, hiberna ou desliga o PC quando uma fila termina.
 //! * [`window`]: abre ou traz para a frente a janela (`rusc-ui`).
 //! * [`icon`]: ícone da bandeja desenhado em código.
 
@@ -24,6 +25,7 @@ pub mod fileio;
 pub mod http;
 pub mod icon;
 pub mod mark;
+pub mod power;
 pub mod proc;
 pub mod ratelimit;
 pub mod segment;

@@ -1,0 +1,26 @@
+name: Sugerir um recurso
+description: Uma ideia nova ou uma melhoria no que já existe
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Veja antes a lista do que já está [planejado](https://github.com/Bacurovisk/rusc-downloader#objetivos) e as [issues abertas](https://github.com/Bacurovisk/rusc-downloader/issues).
+  - type: textarea
+    id: necessidade
+    attributes:
+      label: Que problema isso resolve?
+      description: Conte a situação em que você sentiu falta disso.
+    validations:
+      required: true
+  - type: textarea
+    id: ideia
+    attributes:
+      label: Como você imagina que funcione?
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas
+      description: Como você resolve hoje? Outro programa já faz isso?

@@ -6,8 +6,8 @@
 
 use anyhow::{Context, Result};
 use rusc_ipc::{
-    DownloadId, DownloadInfo, DownloadStatus, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, ScanState,
-    Schedule, Settings, VideoQuality,
+    DownloadId, DownloadInfo, DownloadStatus, FinishAction, MAIN_QUEUE, MoveTo, QueueConfig,
+    QueueId, ScanState, Schedule, Settings, VideoQuality,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::segment::Segment;
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE downloads (
@@ -83,6 +83,9 @@ const SCHEMA_V4: &str = "ALTER TABLE downloads ADD COLUMN video TEXT;";
 /// v5: verificação com o Defender (`NULL` = não pedida; senão, [`ScanState`] em JSON).
 const SCHEMA_V5: &str = "ALTER TABLE downloads ADD COLUMN scan TEXT;";
 
+/// v6: o que fazer com o PC quando a fila termina ([`FinishAction`]).
+const SCHEMA_V6: &str = "ALTER TABLE queues ADD COLUMN on_finish TEXT NOT NULL DEFAULT 'nothing';";
+
 /// Fila como está no banco (o estado "aberta agora" é do motor).
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueRow {
@@ -90,6 +93,7 @@ pub struct QueueRow {
     pub name: String,
     pub max_concurrent: u32,
     pub schedule: Schedule,
+    pub on_finish: FinishAction,
 }
 
 /// Linha completa de um download (inclui campos internos).
@@ -219,7 +223,10 @@ impl Store {
         if version < 5 {
             conn.execute_batch(SCHEMA_V5)?;
         }
-        // Migrações futuras: `if version < 6 { ... }`
+        if version < 6 {
+            conn.execute_batch(SCHEMA_V6)?;
+        }
+        // Migrações futuras: `if version < 7 { ... }`
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -344,6 +351,26 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Filas com algum download esperando ou baixando.
+    pub fn busy_queues(&self) -> Result<Vec<QueueId>> {
+        let c = self.conn();
+        let mut stmt = c.prepare(
+            "SELECT DISTINCT queue_id FROM downloads WHERE status IN ('queued', 'downloading')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Há alguma verificação com o Defender pendente?
+    pub fn has_scan_running(&self) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM downloads
+             WHERE json_extract(scan, '$.state') = 'scanning')",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Ids aguardando, na ordem (atalho para testes e diagnósticos).
     pub fn queued_ids(&self) -> Result<Vec<DownloadId>> {
         Ok(self.queued()?.into_iter().map(|(id, ..)| id).collect())
@@ -360,11 +387,12 @@ impl Store {
                 stop: r.get(5)?,
                 days: r.get(6)?,
             },
+            on_finish: FinishAction::parse(&r.get::<_, String>(7)?).unwrap_or_default(),
         })
     }
 
     const QUEUE_COLUMNS: &'static str =
-        "id, name, max_concurrent, sched_enabled, sched_start, sched_stop, sched_days";
+        "id, name, max_concurrent, sched_enabled, sched_start, sched_stop, sched_days, on_finish";
 
     pub fn queues(&self) -> Result<Vec<QueueRow>> {
         let sql = format!("SELECT {} FROM queues ORDER BY id", Self::QUEUE_COLUMNS);
@@ -386,15 +414,16 @@ impl Store {
         let c = self.conn();
         c.execute(
             "INSERT INTO queues (name, max_concurrent, sched_enabled, sched_start, sched_stop,
-                                 sched_days)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                 sched_days, on_finish)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 q.name,
                 q.max_concurrent,
                 q.schedule.enabled,
                 q.schedule.start,
                 q.schedule.stop,
-                q.schedule.days
+                q.schedule.days,
+                q.on_finish.as_str()
             ],
         )?;
         Ok(c.last_insert_rowid())
@@ -403,7 +432,7 @@ impl Store {
     pub fn update_queue(&self, id: QueueId, q: &QueueConfig) -> Result<bool> {
         let n = self.conn().execute(
             "UPDATE queues SET name = ?2, max_concurrent = ?3, sched_enabled = ?4,
-             sched_start = ?5, sched_stop = ?6, sched_days = ?7 WHERE id = ?1",
+             sched_start = ?5, sched_stop = ?6, sched_days = ?7, on_finish = ?8 WHERE id = ?1",
             params![
                 id,
                 q.name,
@@ -411,7 +440,8 @@ impl Store {
                 q.schedule.enabled,
                 q.schedule.start,
                 q.schedule.stop,
-                q.schedule.days
+                q.schedule.days,
+                q.on_finish.as_str()
             ],
         )?;
         Ok(n > 0)
@@ -882,6 +912,7 @@ mod tests {
         assert_eq!(qs[0].name, "Principal");
         assert_eq!(qs[0].max_concurrent, 5, "herda o limite antigo");
         assert!(!qs[0].schedule.enabled);
+        assert_eq!(qs[0].on_finish, FinishAction::Nothing);
         let rows = s.list().unwrap();
         assert_eq!(rows.iter().map(|r| r.position).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(
@@ -929,9 +960,11 @@ mod tests {
                 enabled: true,
                 ..Schedule::default()
             },
+            on_finish: FinishAction::Sleep,
         };
         let q = s.insert_queue(&cfg).unwrap();
         assert_eq!(s.queue(q).unwrap().unwrap().schedule, cfg.schedule);
+        assert_eq!(s.queue(q).unwrap().unwrap().on_finish, FinishAction::Sleep);
         s.set_queue(b, q).unwrap();
         assert_eq!(s.get(b).unwrap().unwrap().queue_id, q);
         // Reordenar só considera a própria fila.
@@ -944,10 +977,13 @@ mod tests {
 
         let renamed = QueueConfig {
             name: "Madrugada".into(),
+            on_finish: FinishAction::Shutdown,
             ..cfg
         };
         assert!(s.update_queue(q, &renamed).unwrap());
-        assert_eq!(s.queue(q).unwrap().unwrap().name, "Madrugada");
+        let row = s.queue(q).unwrap().unwrap();
+        assert_eq!(row.name, "Madrugada");
+        assert_eq!(row.on_finish, FinishAction::Shutdown);
 
         assert!(s.delete_queue(MAIN_QUEUE).is_err());
         assert_eq!(s.delete_queue(q).unwrap(), vec![b]);

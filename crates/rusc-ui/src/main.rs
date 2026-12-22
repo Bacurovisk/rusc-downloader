@@ -8,6 +8,7 @@
 
 slint::include_modules!();
 
+mod finish;
 mod format;
 mod queues;
 mod update;
@@ -15,7 +16,7 @@ mod video;
 
 use queues::View;
 use rusc_ipc::{
-    AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, MoveTo,
+    AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishInfo, MoveTo,
     PROTOCOL_VERSION, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ScanState,
     ServerMessage, Settings, SettingsPatch, ToolsInfo, read_message, transport, write_message,
 };
@@ -40,6 +41,8 @@ enum UiUpdate {
     Offer(String, String, bool),
     Tools(ToolsInfo),
     AppUpdate(AppUpdate),
+    /// Contagem regressiva ou erro da ação ao terminar uma fila.
+    Finish(FinishInfo),
     /// Antivírus que está no lugar do Defender (se houver).
     Antivirus(Option<String>),
 }
@@ -353,6 +356,12 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let tx = cmd_tx.clone();
+        window.on_cancel_finish(move || {
+            let _ = tx.send(Request::CancelFinish);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
         window.on_move_to_queue(move |id, queue_id| {
             let _ = tx.send(Request::MoveToQueue {
                 id: id.into(),
@@ -387,6 +396,11 @@ fn main() -> anyhow::Result<()> {
         let _ = cmd_tx.send(limits_request(&window));
         std::thread::sleep(Duration::from_millis(200));
     }
+    // Fechou o aviso: há alguém no PC, então nada de desligar.
+    if window.get_finish_counting() {
+        let _ = cmd_tx.send(Request::CancelFinish);
+        std::thread::sleep(Duration::from_millis(200));
+    }
     Ok(())
 }
 
@@ -402,6 +416,7 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::Antivirus(other) => w.set_other_antivirus(other.unwrap_or_default().into()),
             UiUpdate::Tools(t) => VIEW.with_borrow_mut(|v| v.set_tools(&w, t)),
             UiUpdate::AppUpdate(u) => update::set(&w, u),
+            UiUpdate::Finish(f) => finish::set(&w, &f),
             UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| v.set_queues(&w, list)),
             UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| v.upsert_queue(&w, q)),
             UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| v.remove_queue(&w, id)),
@@ -646,6 +661,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
             Request::GetTools,
             Request::GetAntivirus,
             Request::GetAppUpdate,
+            Request::GetFinish,
         ];
         let mut ok = true;
         for request in hello {
@@ -715,6 +731,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
                 ResponseData::Tools(t) => apply(weak, UiUpdate::Tools(t)),
                 ResponseData::AppUpdate(u) => apply(weak, UiUpdate::AppUpdate(u)),
+                ResponseData::Finish(f) => apply(weak, UiUpdate::Finish(f)),
                 ResponseData::Antivirus { replacing_defender } => {
                     apply(weak, UiUpdate::Antivirus(replacing_defender));
                 }
@@ -740,6 +757,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             }
             Event::ToolsChanged { tools } => apply(weak, UiUpdate::Tools(tools)),
             Event::AppUpdateChanged { update } => apply(weak, UiUpdate::AppUpdate(update)),
+            Event::FinishChanged { finish } => apply(weak, UiUpdate::Finish(finish)),
             // Tratado em `ipc_loop`.
             Event::ShuttingDown => {}
         },
