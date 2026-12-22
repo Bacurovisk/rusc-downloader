@@ -9,7 +9,7 @@ use rusc_ipc::{
     DownloadId, DownloadInfo, DownloadStatus, FinishAction, MAIN_QUEUE, MoveTo, QueueConfig,
     QueueId, ScanState, Schedule, Settings, VideoQuality,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -85,6 +85,42 @@ const SCHEMA_V5: &str = "ALTER TABLE downloads ADD COLUMN scan TEXT;";
 
 /// v6: o que fazer com o PC quando a fila termina ([`FinishAction`]).
 const SCHEMA_V6: &str = "ALTER TABLE queues ADD COLUMN on_finish TEXT NOT NULL DEFAULT 'nothing';";
+
+/// Traz o banco para [`SCHEMA_VERSION`], tudo ou nada.
+///
+/// O número salvo pode ser menor que o esquema real: até a 0.3.1, uma versão
+/// antiga aberta num banco mais novo gravava o número dela por cima. Por isso,
+/// da v6 em diante, cada migração confere antes se o que ela cria já existe.
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version >= SCHEMA_VERSION {
+        // Banco de um Rusc mais novo: fica como está, inclusive o número.
+        return Ok(());
+    }
+    if version < 1 {
+        tx.execute_batch(SCHEMA_V1)?;
+    }
+    if version < 2 {
+        tx.execute_batch(SCHEMA_V2)?;
+    }
+    if version < 3 {
+        tx.execute_batch(SCHEMA_V3)?;
+    }
+    if version < 4 {
+        tx.execute_batch(SCHEMA_V4)?;
+    }
+    if version < 5 {
+        tx.execute_batch(SCHEMA_V5)?;
+    }
+    if version < 6 && !tx.column_exists(None, "queues", "on_finish")? {
+        tx.execute_batch(SCHEMA_V6)?;
+    }
+    // Migrações futuras: `if version < 7 && !(já existe) { ... }`
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
 
 /// Fila como está no banco (o estado "aberta agora" é do motor).
 #[derive(Debug, Clone, PartialEq)]
@@ -200,34 +236,14 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // NORMAL + WAL: nunca corrompe; numa queda de energia pode perder só
         // os últimos commits (o que equivale a re-baixar alguns segundos).
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version < 1 {
-            conn.execute_batch(SCHEMA_V1)?;
-        }
-        if version < 2 {
-            conn.execute_batch(SCHEMA_V2)?;
-        }
-        if version < 3 {
-            conn.execute_batch(SCHEMA_V3)?;
-        }
-        if version < 4 {
-            conn.execute_batch(SCHEMA_V4)?;
-        }
-        if version < 5 {
-            conn.execute_batch(SCHEMA_V5)?;
-        }
-        if version < 6 {
-            conn.execute_batch(SCHEMA_V6)?;
-        }
-        // Migrações futuras: `if version < 7 { ... }`
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -881,6 +897,54 @@ mod tests {
         assert_eq!(rows[0].cookies, None);
         assert_eq!(rows[0].user_agent, None);
         assert_eq!(rows[0].queue_id, MAIN_QUEUE);
+    }
+
+    fn user_version(path: &Path) -> i32 {
+        Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A 0.2.0 aberta num banco v6 regravava o número 5; a versão seguinte
+    /// tentava criar `on_finish` de novo e o núcleo não abria mais.
+    #[test]
+    fn opens_v6_database_marked_as_v5() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rusc.db");
+        let id = {
+            let s = Store::open(&path).unwrap();
+            let mut main = s.queue(MAIN_QUEUE).unwrap().unwrap();
+            main.on_finish = FinishAction::Shutdown;
+            let config = QueueConfig {
+                name: main.name,
+                max_concurrent: main.max_concurrent,
+                schedule: main.schedule,
+                on_finish: main.on_finish,
+            };
+            assert!(s.update_queue(MAIN_QUEUE, &config).unwrap());
+            s.conn().pragma_update(None, "user_version", 5).unwrap();
+            new_dl(&s)
+        };
+        let s = Store::open(&path).unwrap();
+        assert!(s.get(id).unwrap().is_some());
+        let main = s.queue(MAIN_QUEUE).unwrap().unwrap();
+        assert_eq!(main.on_finish, FinishAction::Shutdown);
+        drop(s);
+        assert_eq!(user_version(&path), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn keeps_version_of_newer_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rusc.db");
+        let newer = SCHEMA_VERSION + 1;
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn().pragma_update(None, "user_version", newer).unwrap();
+        }
+        Store::open(&path).unwrap();
+        assert_eq!(user_version(&path), newer);
     }
 
     #[test]

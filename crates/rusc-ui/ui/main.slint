@@ -960,16 +960,16 @@ export component MainWindow inherits Window {
                 }
             }
 
+            if !root.show-settings: HelpIcon {
+                tip: "Botão direito num download: ordem, fila e verificação";
+            }
+
             Text {
                 text: root.status-text != "" ? root.status-text : root.queue-summary;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;
                 color: #808080;
-            }
-
-            if !root.show-settings: HelpIcon {
-                tip: "Botão direito num download: ordem, fila e verificação";
             }
         }
     }

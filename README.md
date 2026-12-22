@@ -3,7 +3,7 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.3.1**, com a extensão para Firefox e a ação ao terminar uma fila.
+> Status: **v0.3.2**, com a extensão para Firefox e a ação ao terminar uma fila.
 
 ## Instalar
 
@@ -136,7 +136,8 @@ só conexão TCP, anulando o ganho do multi-conexão.
   ficar verificando de tempos em tempos); editar uma fila recalcula na hora. Por segurança
   (mudança do relógio, PC voltando da suspensão) ele confere de novo no máximo a cada 5 minutos. Filas, ordem e horários ficam no SQLite
   (schema v6; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
-  já estava configurado).
+  já estava configurado). A migração é tudo ou nada, e abrir uma versão antiga do Rusc num banco mais
+  novo não atrapalha a próxima atualização.
 - **Limite total** (opcional): máximo de downloads ao mesmo tempo somando todas as filas
   (`max_total` nas configurações; `0` = sem limite, o padrão). Vale junto com o limite de cada
   fila; quando ele aperta, entra primeiro quem foi adicionado antes (ou teve a vez adiantada). Baixar o limite não
@@ -242,6 +243,7 @@ cargo run -p rusc-ui
 
 Se o núcleo não estiver rodando, a janela tenta iniciá-lo sozinha (`rusc-core.exe` na mesma pasta).
 O banco fica em `%LOCALAPPDATA%\Rusc Downloader\rusc.db` (mude com `RUSC_DATA_DIR`).
+É o mesmo banco do Rusc instalado: para testar uma compilação sem mexer nele, use outra pasta em `RUSC_DATA_DIR`.
 
 ### Gerar o instalador
 
@@ -291,7 +293,7 @@ logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.3.1` e `git push origin v0.3.1`.
+2. Crie e envie a tag: `git tag v0.3.2` e `git push origin v0.3.2`.
 3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
    *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
    a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
@@ -299,7 +301,7 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.3.1" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.3.2" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
@@ -327,6 +329,10 @@ No build de release o núcleo não abre console; o log vai para
 `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`.
 
 ### Atualizações do Rusc
+
+> **O Rusc não abre depois de atualizar para a 0.3.0 ou a 0.3.1?** Se o log mostra
+> `duplicate column name: on_finish`, instale a 0.3.2 (ou mais nova) por cima: ela abre o mesmo banco, com a
+> lista e as filas. Acontece com quem abriu uma versão até a 0.2.0 depois de já ter usado uma mais nova.
 
 O Rusc procura versões novas dele mesmo 10 segundos depois de abrir e, com ele aberto, a cada 24 horas
 (sem internet, tenta de novo em 1 hora). É só uma consulta à página de lançamentos no GitHub. Havendo
@@ -494,7 +500,7 @@ Filas na janela:
   o mouse, os que passam da meia-noite.
   No mesmo painel fica **Excluir fila** (os downloads dela vão para a Principal).
 - **Iniciar agora** aparece quando a fila selecionada está aguardando o horário.
-- O ícone **ⓘ** no canto do rodapé lembra o que há no menu do botão direito.
+- O ícone **ⓘ** ao lado dos botões do rodapé lembra o que há no menu do botão direito.
 - Clique com o **botão direito** num download que está esperando para mudar a vez dele: **Baixar
   primeiro**, **Baixar antes**, **Baixar depois** ou **Baixar por último**. O lugar na lista não muda,
   só o número da vez. No mesmo menu ficam **Verificar com o Defender** (nos concluídos) e
@@ -585,7 +591,7 @@ do `manifest.json`); o da Chrome Web Store é
 3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.3.1** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.3.2** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
