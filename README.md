@@ -621,6 +621,9 @@ O formulário aceita os mesmos textos de [`assets/loja/chrome.md`](assets/loja/c
 (**CRX ID** `lpmcfpcfpfgjfpclnpebcanplohmamfk`), autorizado no `rusc-host` a partir da 0.3.1: publique antes essa
 versão do Rusc, ou uma mais nova.
 
+A loja só oferece a página nos idiomas que o pacote declara, nas pastas de `extension/_locales` (português e
+inglês). Hoje elas traduzem só a descrição curta; a interface da extensão é em português.
+
 ## Extensão no Firefox
 
 É a mesma pasta `extension`, para o Firefox 140 ou mais novo no computador. Regras, menu de contexto, popup e
