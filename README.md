@@ -3,7 +3,7 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.1.0**, a primeira versão pública.
+> Status: **v0.2.0**, a primeira versão que se atualiza pela própria janela.
 
 ## Instalar
 
@@ -274,11 +274,11 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "New package: Bacurovisk.RuscDownloader version 0.1.0" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.2.0" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
-   conta do GitHub. Nas próximas versões, o título é `Update: Bacurovisk.RuscDownloader to X.Y.Z`.
+   conta do GitHub. Troque o número no título a cada versão.
 
 O repositório precisa estar **público**: num repositório privado, ninguém consegue baixar os arquivos,
 e o winget e o Scoop não funcionam.
@@ -544,7 +544,7 @@ do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: d
 3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.1.0** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.2.0** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
