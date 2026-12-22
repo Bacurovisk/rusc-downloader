@@ -32,6 +32,7 @@ Alguns exemplos:
 - um site ou outra extensão conseguir dar ordens ao Rusc pelo navegador;
 - outro usuário do PC, ou alguém na rede, conseguir controlar o núcleo;
 - gravar um arquivo fora da pasta de destino, ou executar algo por causa do nome ou do link de um download;
+- um plugin rodar sem a aprovação do usuário, acessar algo além do que declarou, ou sair do processo isolado;
 - vazar cookies ou senhas dos links;
 - um arquivo baixado ficar sem o Mark-of-the-Web quando deveria ter.
 

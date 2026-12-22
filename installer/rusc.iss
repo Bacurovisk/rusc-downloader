@@ -158,6 +158,7 @@ begin
   begin
     WaitUntilClosed(AppDir + '\rusc-ui.exe');
     WaitUntilClosed(AppDir + '\rusc-host.exe');
+    WaitUntilClosed(AppDir + '\rusc-plugin.exe');
   end;
 end;
 
@@ -192,6 +193,7 @@ var
 begin
   Dir := ExpandConstant('{localappdata}\{#AppName}');
   DelTree(Dir + '\tools', True, True, True);
+  DelTree(Dir + '\plugins', True, True, True);
   DelTree(Dir + '\rusc.db*', False, True, False);
   DeleteFile(Dir + '\rusc-core.log');
   RemoveDir(Dir);
@@ -204,8 +206,8 @@ begin
     QuitCoreOrAbort;
   { Sem perguntar (winget, modo silencioso), os dados ficam. }
   if (CurUninstallStep = usPostUninstall) and
-    (SuppressibleMsgBox('Apagar também a lista de downloads, as filas, as configurações e os ' +
-      'componentes de vídeo?' + #13#10#13#10 + 'Os arquivos que você baixou não são apagados.',
+    (SuppressibleMsgBox('Apagar também a lista de downloads, as filas, as configurações, os ' +
+      'plugins e os componentes de vídeo?' + #13#10#13#10 + 'Os arquivos que você baixou não são apagados.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
     DeleteUserData;
 end;

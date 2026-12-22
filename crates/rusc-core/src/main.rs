@@ -27,6 +27,7 @@ mod quit;
 mod tray;
 
 use anyhow::{Context, Result};
+use rusc_core::plugins::{self, Network};
 use rusc_core::tools::Tools;
 use rusc_core::update::Updater;
 use rusc_core::{Engine, Store, http, server};
@@ -113,6 +114,7 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
     engine.set_tools(Tools::new(dir.join("tools")));
     engine.set_updater(Updater::new(dir.join("update")));
+    engine.set_plugins(dir.join("plugins"), plugins::runner()?, Network::Public)?;
     engine.set_power(rusc_core::power::run);
     engine.start()?;
     #[cfg(windows)]

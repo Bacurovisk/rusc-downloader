@@ -1,6 +1,7 @@
 //! Tipos das mensagens trocadas entre clientes e o núcleo.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Versão do protocolo. Incrementar quando houver mudança incompatível.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -486,6 +487,55 @@ pub struct Rule {
     pub queue_id: Option<QueueId>,
 }
 
+/// Opção de um plugin que o usuário preenche na janela.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginField {
+    pub key: String,
+    pub label: String,
+    /// Senha ou chave: a janela esconde o texto.
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub value: String,
+}
+
+/// Plugin instalado ou, na conferência antes de instalar, o do arquivo `.zip`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    /// Únicos sites que o plugin acessa e de que vê os links.
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// Vê os links adicionados desses sites e pode trocá-los.
+    #[serde(default)]
+    pub on_add: bool,
+    /// Sabe nome, tamanho e site de cada download concluído.
+    #[serde(default)]
+    pub on_finish: bool,
+    #[serde(default)]
+    pub fields: Vec<PluginField>,
+    #[serde(default)]
+    pub enabled: bool,
+    /// Os arquivos não são os que o usuário aprovou: não roda até aprovar de novo.
+    #[serde(default)]
+    pub changed: bool,
+    /// Identifica o conteúdo exato que o usuário está aprovando.
+    #[serde(default)]
+    pub hash: String,
+    /// O que deu errado na última vez que rodou (ou ao ler os arquivos).
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Na conferência: a versão já instalada, se houver.
+    #[serde(default)]
+    pub installed: Option<String>,
+}
+
 /// Para onde mover um download dentro da própria fila.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -604,6 +654,33 @@ pub enum Request {
     SetRules {
         rules: Vec<Rule>,
     },
+    /// Plugins instalados.
+    ListPlugins,
+    /// Lê um plugin em `.zip`, sem instalar, para o usuário conferir o que ele pode fazer.
+    InspectPlugin {
+        path: String,
+    },
+    /// Instala e liga o plugin, se o conteúdo ainda for o que o usuário conferiu.
+    InstallPlugin {
+        path: String,
+        hash: String,
+    },
+    /// Liga ou desliga. Para ligar, `hash` é o do conteúdo que o usuário aprovou.
+    EnablePlugin {
+        id: String,
+        enabled: bool,
+        #[serde(default)]
+        hash: String,
+    },
+    /// Grava as opções do plugin (chave e valor).
+    SetPluginSettings {
+        id: String,
+        values: BTreeMap<String, String>,
+    },
+    /// Apaga o plugin e as opções dele.
+    RemovePlugin {
+        id: String,
+    },
     /// Situação da ação ao terminar uma fila.
     GetFinish,
     /// Cancela a contagem regressiva (ou dispensa o erro da última ação).
@@ -665,6 +742,8 @@ pub enum ResponseData {
     Queue(QueueInfo),
     Queues(Vec<QueueInfo>),
     Rules(Vec<Rule>),
+    Plugins(Vec<PluginInfo>),
+    PluginPreview(PluginInfo),
     Tools(ToolsInfo),
     AppUpdate(AppUpdate),
     Finish(FinishInfo),
@@ -701,6 +780,10 @@ pub enum Event {
     /// As regras automáticas mudaram.
     RulesChanged {
         rules: Vec<Rule>,
+    },
+    /// Plugin instalado, alterado ou removido, ou com erro novo.
+    PluginsChanged {
+        plugins: Vec<PluginInfo>,
     },
     /// Uma fila com ação ao terminar acabou: contagem regressiva (um evento
     /// por segundo), cancelamento ou erro.

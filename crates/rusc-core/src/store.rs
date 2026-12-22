@@ -94,6 +94,8 @@ const SCHEMA_V7: &str = "ALTER TABLE downloads ADD COLUMN by_rules INTEGER NOT N
 pub const BY_RULES_DIR: u8 = 1;
 /// Idem para a fila.
 pub const BY_RULES_QUEUE: u8 = 2;
+/// O link ainda vai passar pelos plugins (ver [`crate::plugins`]).
+pub const BY_PLUGINS: u8 = 4;
 
 /// Traz o banco para [`SCHEMA_VERSION`], tudo ou nada.
 ///
@@ -541,7 +543,12 @@ impl Store {
              AND EXISTS (SELECT 1 FROM queues WHERE id = ?2)",
             params![id, queue_id, BY_RULES_QUEUE],
         )?;
-        tx.execute("UPDATE downloads SET by_rules = 0 WHERE id = ?1", [id])?;
+        // O que é dos plugins continua: se mudou de fila, o link original
+        // passa por eles de novo na vez dele.
+        tx.execute(
+            "UPDATE downloads SET by_rules = by_rules & ?2 WHERE id = ?1",
+            params![id, BY_PLUGINS],
+        )?;
         tx.commit()?;
         Ok(Some(moved > 0))
     }
@@ -567,6 +574,26 @@ impl Store {
         self.conn().execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('rules', ?1)",
             [serde_json::to_string(rules)?],
+        )?;
+        Ok(())
+    }
+
+    /// O que se sabe dos plugins instalados, em JSON (ver [`crate::plugins`]).
+    pub fn plugins(&self) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'plugins'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_plugins(&self, json: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('plugins', ?1)",
+            [json],
         )?;
         Ok(())
     }
@@ -675,7 +702,7 @@ impl Store {
     pub fn save_probe(&self, id: DownloadId, p: &ProbeUpdate<'_>) -> Result<()> {
         self.conn().execute(
             "UPDATE downloads SET file_name = ?2, total_size = ?3, resumable = ?4,
-             etag = ?5, last_modified = ?6 WHERE id = ?1",
+             etag = ?5, last_modified = ?6, by_rules = 0 WHERE id = ?1",
             params![
                 id,
                 p.file_name,
@@ -725,6 +752,15 @@ impl Store {
         self.conn().execute(
             "UPDATE downloads SET file_name = ?2 WHERE id = ?1",
             params![id, file_name],
+        )?;
+        Ok(())
+    }
+
+    /// Grava o link que um plugin deu, com a origem que vale para ele.
+    pub fn save_link(&self, id: DownloadId, url: &str, origin: &crate::http::Origin) -> Result<()> {
+        self.conn().execute(
+            "UPDATE downloads SET url = ?2, referrer = ?3, cookies = ?4 WHERE id = ?1",
+            params![id, url, origin.referrer, origin.cookies],
         )?;
         Ok(())
     }

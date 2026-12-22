@@ -1,0 +1,13 @@
+{
+  "id": "telegram",
+  "name": "Aviso no Telegram",
+  "version": "1.0.0",
+  "description": "Manda uma mensagem no Telegram quando um download termina.",
+  "author": "Rusc Downloader",
+  "sites": ["api.telegram.org"],
+  "hooks": ["on_finish"],
+  "settings": [
+    { "key": "token", "label": "Token do bot (do @BotFather)", "secret": true },
+    { "key": "chat", "label": "ID da conversa" }
+  ]
+}

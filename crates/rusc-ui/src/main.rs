@@ -10,6 +10,7 @@ slint::include_modules!();
 
 mod finish;
 mod format;
+mod plugins;
 mod queues;
 mod rules;
 mod update;
@@ -18,8 +19,9 @@ mod video;
 use queues::View;
 use rusc_ipc::{
     AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishInfo, MoveTo,
-    PROTOCOL_VERSION, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, Rule, ScanState,
-    ServerMessage, Settings, SettingsPatch, ToolsInfo, read_message, transport, write_message,
+    PROTOCOL_VERSION, PluginInfo, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, Rule,
+    ScanState, ServerMessage, Settings, SettingsPatch, ToolsInfo, read_message, transport,
+    write_message,
 };
 use slint::{ModelRc, Weak};
 use std::cell::RefCell;
@@ -36,6 +38,9 @@ enum UiUpdate {
     QueueUpsert(QueueInfo),
     QueueRemoved(QueueId),
     Rules(Vec<Rule>),
+    /// Plugins, e se é a resposta a um pedido desta janela.
+    Plugins(Vec<PluginInfo>, bool),
+    PluginPreview(PluginInfo),
     Status(String),
     /// Trazer a janela para a frente (pedido do ícone na bandeja).
     Show,
@@ -415,6 +420,70 @@ fn main() -> anyhow::Result<()> {
             let _ = tx.send(rules::shift(index, up));
         });
     }
+    {
+        let weak = window.as_weak();
+        let tx = cmd_tx.clone();
+        window.on_pick_plugin(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let tx = tx.clone();
+            plugins::pick(&w, move |path| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let _ = tx.send(plugins::inspect(path));
+                });
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let tx = cmd_tx.clone();
+        window.on_toggle_plugin(move |id, on| {
+            let Some(w) = weak.upgrade() else { return };
+            if let Some(r) = plugins::toggle(&w, &id, on) {
+                let _ = tx.send(r);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_configure_plugin(move |id| {
+            if let Some(w) = weak.upgrade() {
+                plugins::configure(&w, &id);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_remove_plugin(move |id| {
+            if let Some(w) = weak.upgrade() {
+                plugins::ask_remove(&w, &id);
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_confirm_plugin(move || {
+            if let Some(r) = plugins::confirm() {
+                let _ = tx.send(r);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let tx = cmd_tx.clone();
+        window.on_save_plugin(move || {
+            if let Some(r) = weak.upgrade().and_then(|w| plugins::save(&w)) {
+                let _ = tx.send(r);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_close_plugin_panel(move || {
+            if let Some(w) = weak.upgrade() {
+                plugins::close(&w);
+            }
+        });
+    }
     let weak = window.as_weak();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -452,6 +521,8 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::AppUpdate(u) => update::set(&w, u),
             UiUpdate::Finish(f) => finish::set(&w, &f),
             UiUpdate::Rules(list) => VIEW.with_borrow(|v| rules::set(&w, list, &v.queues)),
+            UiUpdate::Plugins(list, reply) => plugins::set(&w, list, reply),
+            UiUpdate::PluginPreview(p) => plugins::preview(&w, &p),
             UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| {
                 v.set_queues(&w, list);
                 rules::refresh(&w, &v.queues);
@@ -701,6 +772,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
             },
             Request::ListQueues,
             Request::ListRules,
+            Request::ListPlugins,
             Request::List,
             Request::GetSettings,
             Request::GetTools,
@@ -775,6 +847,8 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Queues(list) => apply(weak, UiUpdate::Queues(list)),
                 ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
                 ResponseData::Rules(list) => apply(weak, UiUpdate::Rules(list)),
+                ResponseData::Plugins(list) => apply(weak, UiUpdate::Plugins(list, true)),
+                ResponseData::PluginPreview(p) => apply(weak, UiUpdate::PluginPreview(p)),
                 ResponseData::Tools(t) => apply(weak, UiUpdate::Tools(t)),
                 ResponseData::AppUpdate(u) => apply(weak, UiUpdate::AppUpdate(u)),
                 ResponseData::Finish(f) => apply(weak, UiUpdate::Finish(f)),
@@ -794,6 +868,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             Event::QueueChanged { queue } => apply(weak, UiUpdate::QueueUpsert(queue)),
             Event::QueueRemoved { id } => apply(weak, UiUpdate::QueueRemoved(id)),
             Event::RulesChanged { rules } => apply(weak, UiUpdate::Rules(rules)),
+            Event::PluginsChanged { plugins } => apply(weak, UiUpdate::Plugins(plugins, false)),
             Event::ShowWindow => apply(weak, UiUpdate::Show),
             Event::ClipboardOffer {
                 url,

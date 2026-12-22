@@ -80,15 +80,12 @@ if (-not $BinDir) {
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 $stage = Join-Path $dist 'app'
 New-Item $stage -ItemType Directory -Force | Out-Null
-foreach ($exe in 'rusc-core.exe', 'rusc-ui.exe', 'rusc-host.exe') {
+foreach ($exe in 'rusc-core.exe', 'rusc-ui.exe', 'rusc-host.exe', 'rusc-plugin.exe') {
     Copy-Item (Join-Path $BinDir $exe) $stage
 }
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $root 'extension') $stage -Recurse
 Remove-Item (Join-Path $stage 'extension/test') -Recurse
-$files = Get-ChildItem $stage -Recurse -File
-foreach ($f in $files) { $f.LastWriteTimeUtc = $date }
-
 # --- Zips (à mão: ordem e datas fixas) ---
 Add-Type -AssemblyName System.IO.Compression
 function New-Zip([string]$ZipPath, [string]$Folder) {
@@ -108,6 +105,13 @@ function New-Zip([string]$ZipPath, [string]$Folder) {
     $zip.Dispose()
     $zipStream.Dispose()
 }
+
+# Plugins oficiais, prontos para o usuário escolher em "Instalar plugin".
+New-Item (Join-Path $stage 'plugins') -ItemType Directory | Out-Null
+foreach ($plugin in Get-ChildItem (Join-Path $root 'plugins') -Directory) {
+    New-Zip (Join-Path $stage "plugins/$($plugin.Name).zip") $plugin.FullName
+}
+foreach ($f in Get-ChildItem $stage -Recurse -File) { $f.LastWriteTimeUtc = $date }
 
 $zipName = "rusc-downloader-$version-x64.zip"
 $zipPath = Join-Path $dist $zipName

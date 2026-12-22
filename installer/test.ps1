@@ -42,7 +42,7 @@ $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 
 # Instalação nova
 Assert ((Invoke-App $setup ($silent + '/TASKS=autostart')) -eq 0) 'instalou'
-foreach ($f in 'rusc-core.exe', 'rusc-ui.exe', 'rusc-host.exe', 'LICENSE.txt', 'extension\manifest.json') {
+foreach ($f in 'rusc-core.exe', 'rusc-ui.exe', 'rusc-host.exe', 'rusc-plugin.exe', 'LICENSE.txt', 'extension\manifest.json', 'plugins\telegram.zip') {
     Assert (Test-Path "$app\$f") "arquivo $f"
 }
 Assert (Test-Path $shortcut) 'atalho no menu Iniciar'

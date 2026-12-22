@@ -3,7 +3,8 @@
 Vale para o programa Rusc Downloader e para a extensão dele no Chrome, Edge, Brave e Firefox.
 Última atualização: 22 de dezembro de 2026. *English summary below.*
 
-**O Rusc não envia seus dados aos autores do projeto nem a terceiros.** Não há conta, telemetria, anúncios nem
+**O Rusc não envia seus dados aos autores do projeto nem a terceiros**, a não ser que você ligue um plugin que
+faça isso (veja abaixo). Não há conta, telemetria, anúncios nem
 servidor do projeto.
 
 ## O que a extensão usa
@@ -36,6 +37,10 @@ navegador que as leva para os seus outros computadores.
 - Com o GitHub, para procurar versões novas do Rusc e dos componentes de vídeo. Nenhum dado seu vai junto,
   além do que toda conexão mostra, como o endereço IP. A procura por versões do Rusc pode ser desligada nas
   configurações.
+- Com os sites dos plugins que você instalar e ligar. Nenhum vem ligado. Antes de ligar, o Rusc mostra os sites e
+  o que o plugin fica sabendo: os links que você adiciona desses sites ou o nome, o tamanho e o site de cada
+  download concluído. O **Aviso no Telegram**, por exemplo, manda o nome e o tamanho para o Telegram. As opções
+  que você preenche, como o token, ficam no seu computador e são entregues só a esse plugin.
 
 ## Dúvidas
 
@@ -47,7 +52,8 @@ nesta política aparecem no histórico deste arquivo.
 When a download is captured, or when you choose "Baixar com Rusc", the extension passes the file link and name,
 the page it came from, the cookies for that link (including sign-in cookies) and the browser's user agent to the
 Rusc Downloader program installed on the same computer, only so it can download the file. The program sends them
-only to the site that hosts the file. Cookies are deleted when the download finishes. Nothing is sent to the
+only to the site that hosts the file. Optional plugins, off by default and never installed by the extension, may
+send a file's name, size and site to the services they list; they never receive cookies. Cookies are deleted when the download finishes. Nothing is sent to the
 developers, sold, shared with third parties or used for ads, analytics or credit purposes. The use of
 information received from Chrome APIs complies with the
 [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq),

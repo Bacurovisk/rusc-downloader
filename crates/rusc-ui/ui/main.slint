@@ -223,13 +223,40 @@ export struct RuleForm {
     queue: int,
 }
 
+// Linha da tela de plugins.
+export struct PluginItem {
+    id: string,
+    title: string,
+    detail: string,
+    // `detail` é um erro.
+    failed: bool,
+    enabled: bool,
+    // Os arquivos puderam ser lidos.
+    usable: bool,
+    configurable: bool,
+}
+
+// Painel que pede a confirmação do usuário (nas opções, só o título).
+export struct PluginAsk {
+    title: string,
+    text: string,
+    confirm: string,
+}
+
+export struct PluginFieldItem {
+    key: string,
+    label: string,
+    secret: bool,
+    value: string,
+}
+
 export component MainWindow inherits Window {
     title: "Rusc Downloader";
     icon: @image-url("icons/app.png");
     preferred-width: 820px;
     preferred-height: 520px;
     min-width: 560px;
-    min-height: 440px;
+    min-height: 476px;
 
     in property <[DownloadItem]> downloads;
     // Avisos e erros do rodapé (vazio = tudo bem: aparece o resumo da fila).
@@ -306,6 +333,16 @@ export component MainWindow inherits Window {
     in-out property <bool> editing-rule;
     in-out property <RuleForm> rule-form;
 
+    // Plugins: outra tela, aberta pela de configurações.
+    in-out property <bool> show-plugins;
+    in property <[PluginItem]> plugins;
+    // "2 ligados".
+    in property <string> plugins-summary;
+    // 0 = fechado, 1 = pede confirmação, 2 = opções do plugin.
+    in property <int> plugin-panel;
+    in property <PluginAsk> plugin-ask;
+    in-out property <[PluginFieldItem]> plugin-fields;
+
     callback add-url(string, int);
     callback set-video-quality(int);
     callback install-tools();
@@ -346,10 +383,21 @@ export component MainWindow inherits Window {
     // true = para cima.
     callback shift-rule(int, bool);
 
-    // Sair das configurações sai também das regras.
+    // Escolher o `.zip` de um plugin.
+    callback pick-plugin();
+    callback toggle-plugin(string, bool);
+    callback configure-plugin(string);
+    callback remove-plugin(string);
+    callback confirm-plugin();
+    callback save-plugin();
+    callback close-plugin-panel();
+
+    // Sair das configurações sai também das regras e dos plugins.
     changed show-settings => {
         root.show-rules = false;
         root.editing-rule = false;
+        root.show-plugins = false;
+        root.close-plugin-panel();
     }
     // Vez na fila: 0 = primeiro, 1 = antes, 2 = depois, 3 = último.
     callback reorder(int, int);
@@ -718,7 +766,7 @@ export component MainWindow inherits Window {
             }
 
             // Tela de configurações: cada mudança vale na hora.
-            if root.show-settings && !root.show-rules: VerticalLayout {
+            if root.show-settings && !root.show-rules && !root.show-plugins: VerticalLayout {
                 width: 100%;
                 height: 100%;
                 padding-left: 4px;
@@ -762,6 +810,18 @@ export component MainWindow inherits Window {
                         text: "Editar regras";
                         clicked => {
                             root.show-rules = true;
+                        }
+                    }
+                }
+
+                SettingRow {
+                    label: "Plugins";
+                    note: root.plugins-summary;
+                    Button {
+                        width: 170px;
+                        text: "Gerenciar plugins";
+                        clicked => {
+                            root.show-plugins = true;
                         }
                     }
                 }
@@ -978,6 +1038,198 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Plugins: nada roda sem o usuário aprovar.
+            if root.show-plugins: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    Text {
+                        text: "Plugins (experimental)";
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    HelpIcon {
+                        tip: "Pequenos programas em Lua que acrescentam recursos ao Rusc.\nAntes de ligar um, você vê o que ele pode fazer.\nSe um plugin falhar, o download continua sem ele.";
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Voltar";
+                        clicked => {
+                            root.close-plugin-panel();
+                            root.show-plugins = false;
+                        }
+                    }
+
+                    Button {
+                        text: "Instalar plugin";
+                        primary: true;
+                        enabled: root.plugin-panel == 0;
+                        clicked => {
+                            root.pick-plugin();
+                        }
+                    }
+                }
+
+                if root.plugins.length == 0: Text {
+                    text: "Nenhum plugin instalado. Dois vêm com o Rusc: clique em \"Instalar plugin\" e escolha um dos arquivos .zip.";
+                    color: #808080;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+
+                if root.plugins.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for plugin in root.plugins: Rectangle {
+                        height: 44px;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: #88888840;
+                        }
+
+                        HorizontalLayout {
+                            // Espaço para a barra de rolagem.
+                            padding-right: 14px;
+                            spacing: 8px;
+
+                            CheckBox {
+                                checked: plugin.enabled;
+                                enabled: root.plugin-panel == 0 && plugin.usable;
+                                accessible-label: "Plugin ligado: " + plugin.title;
+                                toggled => {
+                                    root.toggle-plugin(plugin.id, self.checked);
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: plugin.title;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    color: plugin.enabled ? Palette.foreground : #808080;
+                                }
+
+                                Text {
+                                    text: plugin.detail;
+                                    font-size: 11px;
+                                    color: plugin.failed ? #d13438 : #808080;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if plugin.configurable: VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("icons/settings.svg");
+                                    tip: "Opções";
+                                    enabled: root.plugin-panel == 0;
+                                    clicked => {
+                                        root.configure-plugin(plugin.id);
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("icons/remove.svg");
+                                    tip: "Remover plugin";
+                                    enabled: root.plugin-panel == 0;
+                                    clicked => {
+                                        root.remove-plugin(plugin.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.show-plugins && root.plugin-panel != 0: Rectangle {
+            border-width: 1px;
+            border-color: #88888860;
+            border-radius: 4px;
+
+            VerticalBox {
+                Text {
+                    text: root.plugin-ask.title;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                if root.plugin-panel == 1: Text {
+                    text: root.plugin-ask.text;
+                    wrap: word-wrap;
+                }
+
+                if root.plugin-panel == 2: VerticalLayout {
+                    spacing: 6px;
+                    for field in root.plugin-fields: HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            width: 45%;
+                            text: field.label + ":";
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        LineEdit {
+                            accessible-label: field.label;
+                            input-type: field.secret ? InputType.password : InputType.text;
+                            text: field.value;
+                            edited => {
+                                field.value = self.text;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Cancelar";
+                        clicked => {
+                            root.close-plugin-panel();
+                        }
+                    }
+
+                    if root.plugin-panel == 1: Button {
+                        text: root.plugin-ask.confirm;
+                        clicked => {
+                            root.confirm-plugin();
+                        }
+                    }
+
+                    if root.plugin-panel == 2: Button {
+                        text: "Salvar";
+                        primary: true;
+                        clicked => {
+                            root.save-plugin();
                         }
                     }
                 }

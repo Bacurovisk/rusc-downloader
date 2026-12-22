@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rusc-ipc", "crates/rusc-core", "crates/rusc-ui", "crates/rusc-host"]
+members = ["crates/rusc-ipc", "crates/rusc-core", "crates/rusc-ui", "crates/rusc-host", "crates/rusc-plugin"]
 
 [workspace.package]
 version = "0.3.2"
@@ -12,6 +12,7 @@ authors = ["Rusc Downloader contributors"]
 
 [workspace.dependencies]
 rusc-ipc = { path = "crates/rusc-ipc" }
+rusc-core = { path = "crates/rusc-core" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

@@ -73,7 +73,8 @@ pub fn find<'a>(
     })
 }
 
-fn on_site(host: &str, site: &str) -> bool {
+/// `host` é `site` ou um subdomínio dele?
+pub(crate) fn on_site(host: &str, site: &str) -> bool {
     host.strip_suffix(site)
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
@@ -127,7 +128,7 @@ fn check(mut r: Rule, queues: &[QueueId]) -> Result<Rule> {
 }
 
 /// Aceita o domínio ou um link inteiro do site: "https://www.exemplo.com/a" → "exemplo.com".
-fn clean_site(text: &str) -> Result<String> {
+pub(crate) fn clean_site(text: &str) -> Result<String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(String::new());

@@ -48,11 +48,13 @@ use crate::defender;
 use crate::fileio;
 use crate::http;
 use crate::mark;
+use crate::plugins::{Network, Plugins};
 use crate::ratelimit::RateLimiter;
 use crate::rules;
 use crate::segment::{self, Segment};
 use crate::store::{
-    BY_RULES_DIR, BY_RULES_QUEUE, DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store,
+    BY_PLUGINS, BY_RULES_DIR, BY_RULES_QUEUE, DownloadRow, NewDownload, ProbeUpdate, QueueRow,
+    Store,
 };
 use crate::tools::{self, Tool, Tools};
 use crate::update::{self, Updater};
@@ -161,7 +163,7 @@ pub struct Engine {
 }
 
 struct Inner {
-    store: Store,
+    store: Arc<Store>,
     client: Client,
     limiter: Arc<RateLimiter>,
     settings: Mutex<Settings>,
@@ -191,6 +193,8 @@ struct Inner {
     finish: Mutex<FinishState>,
     /// Regras automáticas, na ordem em que são conferidas.
     rules: Mutex<Vec<Rule>>,
+    /// `None` = sem plugins (testes).
+    plugins: Mutex<Option<Arc<Plugins>>>,
 }
 
 /// Componentes de vídeo e o que se sabe deles.
@@ -302,7 +306,7 @@ impl Engine {
         Ok(Self {
             inner: Arc::new(Inner {
                 limiter: Arc::new(RateLimiter::new(settings.speed_limit)),
-                store,
+                store: Arc::new(store),
                 client,
                 settings: Mutex::new(settings),
                 active: Mutex::new(HashMap::new()),
@@ -328,6 +332,7 @@ impl Engine {
                 scanning: tokio::sync::Mutex::new(()),
                 finish: Mutex::new(FinishState::default()),
                 rules: Mutex::new(rules),
+                plugins: Mutex::new(None),
             }),
         })
     }
@@ -382,6 +387,24 @@ impl Engine {
     #[doc(hidden)]
     pub fn set_finish_countdown(&self, seconds: u32) {
         lock(&self.inner.finish).seconds = Some(seconds);
+    }
+
+    /// Liga os plugins (antes de [`Engine::start`]): onde eles ficam e o
+    /// programa que os roda.
+    pub fn set_plugins(&self, dir: PathBuf, runner: PathBuf, network: Network) -> Result<()> {
+        let plugins = Plugins::new(
+            dir,
+            runner,
+            self.inner.store.clone(),
+            self.inner.events.clone(),
+            network,
+        )?;
+        *lock(&self.inner.plugins) = Some(Arc::new(plugins));
+        Ok(())
+    }
+
+    pub fn plugins(&self) -> Result<Arc<Plugins>> {
+        self.inner.plugins().context("os plugins não estão ligados")
     }
 
     pub fn finish_info(&self) -> FinishInfo {
@@ -691,6 +714,8 @@ impl Engine {
         });
         if known {
             by_rules = 0;
+        } else if self.inner.plugins().is_some_and(|p| p.wants(&url)) {
+            by_rules |= BY_PLUGINS;
         }
         self.inner.queue_row(queue_id)?;
         let id = self.inner.store.insert(&NewDownload {
@@ -1306,6 +1331,29 @@ async fn remove_if_exists(p: &Path) {
 }
 
 impl Inner {
+    fn plugins(&self) -> Option<Arc<Plugins>> {
+        lock(&self.plugins).clone()
+    }
+
+    /// Passa o link pelos plugins. Se um deles trocar, devolve o nome que ele
+    /// deu (se deu). Só muda `row`: o banco guarda o link original até o
+    /// servidor do novo responder.
+    async fn apply_plugins(&self, row: &mut DownloadRow) -> Option<String> {
+        let found = self.plugins()?.on_add(&row.url).await?;
+        info!("o plugin \"{}\" trocou o link de {}", found.plugin, row.id);
+        let old = std::mem::replace(&mut row.url, found.url.to_string());
+        // Os cookies são do site em que o usuário estava.
+        let host = Url::parse(&old)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        if host.as_deref() != found.url.host_str() {
+            row.cookies = None;
+        }
+        // As regras por site continuam valendo para a página que o usuário colou.
+        row.referrer.get_or_insert(old);
+        found.file_name
+    }
+
     fn row(&self, id: DownloadId) -> Result<DownloadRow> {
         self.store.get(id)?.ok_or_else(|| not_found(id))
     }
@@ -1904,6 +1952,9 @@ async fn run(inner: Arc<Inner>, id: DownloadId, cancel: CancellationToken, live:
             } else {
                 if let Ok(row) = inner.row(id) {
                     lock(&inner.finish).worked.insert(row.queue_id);
+                    if let Some(plugins) = inner.plugins() {
+                        tokio::spawn(async move { plugins.on_finish(&row).await });
+                    }
                 }
                 if scan {
                     match inner.store.set_scan(id, &ScanState::Scanning) {
@@ -1958,6 +2009,14 @@ async fn download(
 
     if segs.is_empty() {
         // Primeira execução (ou reinício de um download sem suporte a Range).
+        let by_plugins = row.by_rules & BY_PLUGINS != 0;
+        let mut given_name = None;
+        if by_plugins {
+            match or_cancel(cancel, inner.apply_plugins(&mut row)).await {
+                Some(name) => given_name = name,
+                None => return Ok(false),
+            }
+        }
         let Some(probe) =
             or_cancel(cancel, http::probe(&inner.client, &row.url, &row.origin())).await
         else {
@@ -1966,22 +2025,23 @@ async fn download(
         let probe = probe?;
         let total = probe.total_size.filter(|&t| t > 0);
         let resumable = probe.ranges && total.is_some();
-        if row.by_rules != 0 {
+        let server_name = given_name.or_else(|| probe.file_name.clone());
+        if row.by_rules & (BY_RULES_DIR | BY_RULES_QUEUE) != 0 {
             // Agora o nome é o definitivo: as regras decidem a pasta e a fila.
-            let name = probe.file_name.as_deref().unwrap_or_default();
+            let name = server_name.as_deref().unwrap_or_default();
             match inner.apply_rules(&row, name)? {
                 Some(false) => {}
                 // Mudou de fila (espera a vez lá) ou foi pausado agora.
                 Some(true) | None => return Ok(false),
             }
-            row = inner.row(id)?;
+            row.dir = inner.row(id)?.dir;
             dir = create_dir(&row.dir).await?;
         }
         {
             // Escolher o nome e gravá-lo no banco sem ninguém no meio.
             let _naming = lock(&inner.naming);
             let file_name = if row.file_name.is_empty() {
-                let wanted = probe.file_name.clone().unwrap_or_else(|| "download".into());
+                let wanted = server_name.unwrap_or_else(|| "download".into());
                 let reserved = inner.store.reserved_names(&row.dir, id)?;
                 fileio::unique_path_with(&dir, &wanted, |n| reserved.iter().any(|r| r == n))
                     .file_name()
@@ -1990,6 +2050,9 @@ async fn download(
             } else {
                 row.file_name.clone()
             };
+            if by_plugins {
+                inner.store.save_link(id, &row.url, &row.origin())?;
+            }
             inner.store.save_probe(
                 id,
                 &ProbeUpdate {

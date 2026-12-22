@@ -32,8 +32,8 @@ O que o instalador faz:
   lista, as filas e as configurações continuam. A 0.1.0 ainda não se atualiza pela janela: dela para a
   seguinte, instale por cima.
 - **Desinstalar** (Configurações do Windows → Aplicativos) remove o programa, os atalhos, o início com
-  o Windows e o registro nos navegadores, e pergunta se deve apagar também a lista, as configurações
-  e os componentes de vídeo. Os arquivos que você baixou nunca são apagados.
+  o Windows e o registro nos navegadores, e pergunta se deve apagar também a lista, as configurações,
+  os plugins e os componentes de vídeo. Os arquivos que você baixou nunca são apagados.
 
 A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `extension` do programa, e
 é ativada à mão uma vez (veja [Ativar a extensão](#ativar-a-extensão)).
@@ -57,6 +57,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Agendador por fila (horário de início e fim, dias da semana, "Iniciar agora") | ✅ |
 | Ação ao terminar uma fila: suspender, hibernar ou desligar o PC, com 1 minuto para cancelar | ✅ |
 | Regras automáticas: o tipo do arquivo e o site escolhem a subpasta e a fila | ✅ |
+| Plugins em Lua (experimental), isolados e com permissões que você confere antes de ligar | ✅ |
 | Limite global de velocidade | ✅ |
 | "Atualizar link" para retomar links expirados | ✅ |
 | Mark-of-the-Web nos arquivos baixados, pela API oficial do Windows (`IAttachmentExecute`) | ✅ |
@@ -73,7 +74,6 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 
 - Publicação da extensão nas lojas (no Firefox, é o que falta para ela ficar instalada de vez)
 - Vídeos: listas de reprodução inteiras e sites que exigem login
-- Plugins isolados (Lua)
 - Assinatura digital do Windows no instalador (para o SmartScreen)
 
 Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para resolver por software).
@@ -92,7 +92,7 @@ Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para
 └────────────┘   stdin/stdout     └───────────┘
 ```
 
-O repositório é um workspace Cargo com quatro crates, mais a extensão e o instalador:
+O repositório é um workspace Cargo com cinco crates, mais a extensão, os plugins oficiais e o instalador:
 
 | Crate | Papel |
 |---|---|
@@ -100,6 +100,8 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão e o ins
 | `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, filas e agendador, limite de velocidade, estado em SQLite e monitor da área de transferência. |
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
+| `crates/rusc-plugin` | Executor dos plugins (`rusc-plugin.exe`): roda uma função de um plugin, sem arquivos nem rede, e termina. |
+| `plugins/` | Plugins oficiais e o [guia para escrever um](plugins/README.md). |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge, Brave e Firefox, a mesma pasta para todos (JavaScript puro, sem build). |
 | `installer/` | Instalador (Inno Setup), scripts que o geram e testam, e modelos dos manifestos do winget. |
 | `assets/` | Ícone dos executáveis e do instalador; em `assets/loja`, textos e imagem para a Chrome Web Store. |
@@ -188,6 +190,39 @@ para a subpasta Compactados*; *tudo de exemplo.com entra na fila Noite*. Crie em
 - Criar ou mudar uma regra não mexe nos arquivos já baixados nem nos downloads já iniciados.
 - Excluir uma fila faz as regras dela apontarem para a Principal.
 
+### Plugins (experimental)
+
+Um plugin é um pequeno programa em Lua que acrescenta algo ao Rusc. Dois vêm junto, desinstalados:
+
+- **Versão mais nova do GitHub**: cole a página de um projeto (`https://github.com/dono/projeto`) e ele
+  baixa o arquivo para Windows de 64 bits da última versão publicada.
+- **Aviso no Telegram**: manda uma mensagem quando um download termina. Precisa de um bot seu; as
+  instruções estão no começo do [`main.lua`](plugins/telegram/main.lua) dele.
+
+Para instalar, abra **Configurações** → **Plugins** → **Gerenciar plugins** → **Instalar plugin** e escolha o
+`.zip`. Os dois oficiais estão na pasta `plugins` do programa, onde a janela de escolha já abre. O Rusc mostra
+os sites que o plugin acessa e o que ele fica sabendo, e só instala depois do seu clique.
+
+| O plugin pode | O plugin não pode |
+|---|---|
+| Ver os links que você adiciona dos sites que ele declarou, e trocá-los | Ver links de outros sites, cookies ou senhas |
+| Pedir ao Rusc páginas desses sites | Acessar outros endereços, o seu PC ou a sua rede local |
+| Saber nome, tamanho e site dos downloads concluídos, se declarar isso | Ler, abrir, criar ou apagar arquivos, ou escolher a pasta |
+| Guardar as opções que você preencher para ele | Rodar programas ou mudar as configurações do Rusc |
+
+- **Só roda o que você aprovou.** Se os arquivos do plugin mudarem, ele para de rodar e pede a sua aprovação
+  de novo. Plugins não se atualizam sozinhos.
+- **Um plugin não derruba um download.** Cada chamada roda num processo separado (`rusc-plugin.exe`), com
+  limite de tempo (30 s, 5 s deles de processamento) e de memória (32 MB). Se falhar, o download segue com o link original e o
+  erro aparece na tela de plugins.
+- Links vindos do navegador com o nome do arquivo já definido e vídeos do `yt-dlp` não passam pelos plugins.
+- As opções, como o token do Telegram, ficam sem criptografia no banco do Rusc, no seu usuário do Windows.
+- A extensão do navegador não instala nem roda plugins.
+- Só instale plugins de quem você confia: um plugin pode enviar aos sites dele o que fica sabendo, e trocar um
+  link por outro arquivo.
+
+Ficam em `%LOCALAPPDATA%\Rusc Downloader\plugins`. Para criar o seu, veja o [guia](plugins/README.md).
+
 ### Protocolo IPC
 
 Cada mensagem é um JSON UTF-8 precedido de um `u32` little-endian com o tamanho
@@ -216,12 +251,14 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
-`remove_queue`, `start_queue_now`, `list_rules`, `set_rules`, `get_finish`, `cancel_finish`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
+`remove_queue`, `start_queue_now`, `list_rules`, `set_rules`, `list_plugins`, `inspect_plugin`, `install_plugin`, `enable_plugin`, `set_plugin_settings`, `remove_plugin`, `get_finish`, `cancel_finish`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
 `update_tools`, `get_app_update`, `check_app_update`, `install_app_update`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
 `set_rules` troca a lista inteira de regras, na ordem em que são conferidas; `rules_changed` avisa da mudança.
 `kind`: `any`, `archive`, `program`, `disk_image`, `video`, `audio`, `document`, `image` ou `other` (com
 `extensions`). `folder` e `queue_id` são opcionais, mas a regra precisa de um dos dois; `enabled` começa ligado.
+`inspect_plugin` (`path`) lê um plugin sem instalar e devolve o que ele pode fazer e o `hash` do conteúdo;
+`install_plugin` e `enable_plugin` exigem esse `hash`, para só rodar o que foi conferido. `plugins_changed` traz a lista.
 `on_finish` em `add_queue`/`update_queue` é a ação ao terminar (`nothing`, `sleep`, `hibernate` ou
 `shutdown`; sem ele, `nothing`). `finish_changed` traz a contagem regressiva, a cada segundo, ou o erro da
 última ação; `cancel_finish` cancela a contagem.

@@ -184,6 +184,20 @@ async fn dispatch(
             Request::StartQueueNow { id } => ResponseData::Queue(engine.start_queue_now(id)?),
             Request::ListRules => ResponseData::Rules(engine.rules()),
             Request::SetRules { rules } => ResponseData::Rules(engine.set_rules(rules)?),
+            Request::ListPlugins => ResponseData::Plugins(engine.plugins()?.list()),
+            Request::InspectPlugin { path } => {
+                ResponseData::PluginPreview(engine.plugins()?.inspect(path.as_ref())?)
+            }
+            Request::InstallPlugin { path, hash } => {
+                ResponseData::Plugins(engine.plugins()?.install(path.as_ref(), &hash)?)
+            }
+            Request::EnablePlugin { id, enabled, hash } => {
+                ResponseData::Plugins(engine.plugins()?.set_enabled(&id, enabled, &hash)?)
+            }
+            Request::SetPluginSettings { id, values } => {
+                ResponseData::Plugins(engine.plugins()?.set_values(&id, values)?)
+            }
+            Request::RemovePlugin { id } => ResponseData::Plugins(engine.plugins()?.remove(&id)?),
             Request::GetFinish => ResponseData::Finish(engine.finish_info()),
             Request::CancelFinish => ResponseData::Finish(engine.cancel_finish()),
             Request::MoveToQueue { id, queue_id } => {

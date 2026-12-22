@@ -1,0 +1,42 @@
+[package]
+name = "rusc-plugin"
+description = "Executor isolado dos plugins em Lua do Rusc Downloader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+build = "build.rs"
+
+[[bin]]
+name = "rusc-plugin"
+path = "src/main.rs"
+
+# Só o Luau e a conversa com o núcleo: nada de rede, banco ou TLS aqui.
+[dependencies]
+rusc-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+mlua = { version = "0.12", features = ["luau", "vendored", "serde"] }
+
+[dev-dependencies]
+reqwest.workspace = true
+rusc-core.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+zip.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+# Aparece nas propriedades do .exe e no Gerenciador de Tarefas.
+[package.metadata.winresource]
+ProductName = "Rusc Downloader"
+FileDescription = "Rusc Downloader (plugins)"
+OriginalFilename = "rusc-plugin.exe"
+LegalCopyright = "Rusc Downloader contributors, GPL-3.0-or-later"
+
+[lints]
+workspace = true

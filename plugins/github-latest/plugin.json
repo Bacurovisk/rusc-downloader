@@ -1,0 +1,9 @@
+{
+  "id": "github-latest",
+  "name": "Versão mais nova do GitHub",
+  "version": "1.0.0",
+  "description": "Cole a página de um projeto do GitHub e baixe o instalador para Windows da última versão.",
+  "author": "Rusc Downloader",
+  "sites": ["github.com"],
+  "hooks": ["on_add"]
+}
