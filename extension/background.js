@@ -1,6 +1,7 @@
-// Service worker da extensão do Rusc Downloader.
+// Segundo plano da extensão do Rusc Downloader (service worker no Chrome,
+// Edge e Brave; página de eventos no Firefox).
 //
-// Fluxo de captura:
+// Fluxo de captura no Chrome, Edge e Brave:
 // 1. O navegador começa um download e pergunta o nome do arquivo
 //    (downloads.onDeterminingFilename). Nesse momento já sabemos URL final,
 //    nome, tamanho e tipo, e o arquivo ainda não foi gravado.
@@ -8,14 +9,20 @@
 //    messaging (host "rusc.downloader" -> named pipe do núcleo).
 // 3. Rusc aceitou: o download do navegador é cancelado e some da lista.
 //    Rusc não respondeu (ou recusou): o navegador segue normalmente.
+//
+// O Firefox não tem onDeterminingFilename. Nele a captura parte de
+// downloads.onCreated, com o download já em andamento: ele só é cancelado
+// depois que o Rusc aceita, então a falha continua sem prejuízo.
 
-import { DEFAULTS, baseName, cookieHeader, shouldCapture } from "./rules.js";
+import { DEFAULTS, baseName, cookieHeader, knownSize, shouldCapture } from "./rules.js";
 
 const HOST = "rusc.downloader";
 /** Tempo máximo esperando o Rusc (inclui iniciar o núcleo, se fechado). */
 const NATIVE_TIMEOUT_MS = 12000;
 /** Por quanto tempo vale a tecla de pular depois de pressionada. */
 const SKIP_WINDOW_MS = 4000;
+/** Firefox: quanto esperar o tamanho, que só aparece depois do início. */
+const SIZE_WAIT_MS = 5000;
 const MENU_LINK = "rusc-download-link";
 const MENU_MEDIA = "rusc-download-media";
 
@@ -43,9 +50,10 @@ function callRusc(method, params) {
   return Promise.race([call, timeout]);
 }
 
-async function cookiesFor(url) {
+/** `storeId`: no Firefox, a aba contêiner de onde veio o download. */
+async function cookiesFor(url, storeId) {
   try {
-    const list = await chrome.cookies.getAll({ url });
+    const list = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
     return cookieHeader(list) || undefined;
   } catch {
     return undefined;
@@ -53,13 +61,13 @@ async function cookiesFor(url) {
 }
 
 /** Envia um download ao Rusc. Lança erro se não deu certo. */
-async function sendToRusc({ url, referrer, fileName }) {
+async function sendToRusc({ url, referrer, fileName, storeId }) {
   const settings = await getSettings();
   const params = {
     url,
     referrer: referrer || undefined,
     file_name: fileName || undefined,
-    cookies: await cookiesFor(url),
+    cookies: await cookiesFor(url, storeId),
     user_agent: navigator.userAgent,
   };
   const data = await callRusc("add", params);
@@ -137,12 +145,69 @@ async function handleDownload(item, suggest) {
   }
 }
 
-// Registrado no topo, de forma síncrona: o service worker pode ser acordado
+/** Situação atual do download, ou undefined se ele não está mais na lista. */
+async function currentItem(id) {
+  return (await chrome.downloads.search({ id }))[0];
+}
+
+/** Espera o tamanho aparecer (ou o download acabar, ou o tempo esgotar). */
+async function waitForSize(item) {
+  const deadline = Date.now() + SIZE_WAIT_MS;
+  let current = item;
+  while (current?.state === "in_progress" && knownSize(current) === null && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    current = await currentItem(item.id);
+  }
+  return current;
+}
+
+/** Captura no Firefox: o download já começou e segue até o Rusc aceitar. */
+async function handleStarted(created) {
+  if (created.state !== "in_progress") return;
+  try {
+    const ownId = chrome.runtime.id;
+    const settings = await getSettings();
+    const skip = created.byExtensionId === ownId ? false : await consumeSkip();
+    const ctx = { skip, ownId };
+    // Só espera o tamanho se é ele que falta para decidir.
+    if (!shouldCapture({ ...created, fileSize: Number.MAX_SAFE_INTEGER }, settings, ctx).capture) return;
+    const item = await waitForSize(created);
+    if (!item || !shouldCapture(item, settings, ctx).capture) return;
+
+    // Abrir o Rusc pode levar segundos. Se nesse meio-tempo o download
+    // terminou ou foi cancelado, não há mais o que entregar.
+    await callRusc("hello", { client: "rusc-extension", protocol: 1 });
+    if ((await currentItem(item.id))?.state !== "in_progress") return;
+
+    await sendToRusc({
+      url: item.finalUrl || item.url,
+      referrer: item.referrer,
+      fileName: baseName(item.filename),
+      storeId: item.cookieStoreId,
+    });
+    // Falha se ele terminou neste instante: aí sobra apagar a cópia.
+    await chrome.downloads.cancel(item.id).catch(() => {});
+    if ((await currentItem(item.id))?.state === "complete") {
+      await chrome.downloads.removeFile(item.id).catch(() => {});
+    }
+    await chrome.downloads.erase({ id: item.id }).catch(() => {});
+    flashBadge("✓", "#1F6FEB");
+  } catch (e) {
+    console.warn("Rusc: download fica com o navegador:", e?.message ?? e);
+    flashBadge("!", "#C62828");
+  }
+}
+
+// Registrado no topo, de forma síncrona: o segundo plano pode ser acordado
 // justamente por este evento.
-chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  handleDownload(item, suggest);
-  return true; // vamos chamar suggest() depois (assíncrono)
-});
+if (chrome.downloads.onDeterminingFilename) {
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    handleDownload(item, suggest);
+    return true; // vamos chamar suggest() depois (assíncrono)
+  });
+} else {
+  chrome.downloads.onCreated.addListener(handleStarted);
+}
 
 // ---------------------------------------------------------- menu de contexto
 
@@ -165,7 +230,10 @@ chrome.runtime.onInstalled.addListener(() => {
   createMenus();
   refreshBadge();
 });
-chrome.runtime.onStartup.addListener(refreshBadge);
+chrome.runtime.onStartup.addListener(() => {
+  createMenus();
+  refreshBadge();
+});
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.menuItemId === MENU_LINK ? info.linkUrl : info.srcUrl;
@@ -176,7 +244,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
   try {
-    await sendToRusc({ url, referrer: info.pageUrl || tab?.url });
+    await sendToRusc({ url, referrer: info.pageUrl || tab?.url, storeId: tab?.cookieStoreId });
     flashBadge("✓", "#1F6FEB");
   } catch (e) {
     console.warn("Rusc indisponível; baixando pelo navegador:", e?.message ?? e);

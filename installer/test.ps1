@@ -11,6 +11,7 @@ $app = "$env:LOCALAPPDATA\Programs\Rusc Downloader"
 $data = "$env:LOCALAPPDATA\Rusc Downloader"
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $hostKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\rusc.downloader'
+$firefoxKey = 'HKCU:\Software\Mozilla\NativeMessagingHosts\rusc.downloader'
 $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rusc Downloader.lnk"
 
 function Assert([bool]$Condition, [string]$What) {
@@ -48,6 +49,8 @@ Assert (Test-Path $shortcut) 'atalho no menu Iniciar'
 Assert ((Get-Autostart) -eq "`"$app\rusc-core.exe`"") 'início com o Windows'
 $manifest = (Get-Item $hostKey).GetValue('')
 Assert ((Get-Content $manifest -Raw | ConvertFrom-Json).path -eq "$app\rusc-host.exe") 'captura pelo navegador registrada'
+$manifest = (Get-Item $firefoxKey).GetValue('')
+Assert ((Get-Content $manifest -Raw | ConvertFrom-Json).allowed_extensions -contains 'rusc-downloader@bacurovisk.github.io') 'captura pelo Firefox registrada'
 Assert (-not (Test-Running)) 'instalação silenciosa não abre o programa'
 $info = (Get-Item "$app\rusc-core.exe").VersionInfo
 Assert ($info.ProductName -eq 'Rusc Downloader') 'dados de versão no executável'
@@ -83,5 +86,6 @@ Assert (Wait-Until { -not (Test-Path $app) }) 'pasta do programa removida'
 Assert (-not (Test-Running)) 'núcleo encerrado'
 Assert (-not (Test-Path $shortcut)) 'atalho removido'
 Assert (-not (Test-Path $hostKey)) 'registro do navegador removido'
+Assert (-not (Test-Path $firefoxKey)) 'registro do Firefox removido'
 Assert (Test-Path "$data\rusc.db") 'dados do usuário mantidos no modo silencioso'
 Write-Host 'Instalador aprovado.'

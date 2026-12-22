@@ -5,6 +5,7 @@ Gera em dist\ tudo o que vai para um lançamento:
   rusc-downloader.json                     manifesto do Scoop
   SHA256SUMS                               hashes dos arquivos acima
   winget\                                  manifestos para enviar ao winget
+  firefox\                                 extensão para enviar à loja da Mozilla
 
 Uso: .\installer\build.ps1
 Precisa do Rust, das Build Tools do Visual Studio e do Inno Setup 6
@@ -87,24 +88,35 @@ Remove-Item (Join-Path $stage 'extension/test') -Recurse
 $files = Get-ChildItem $stage -Recurse -File
 foreach ($f in $files) { $f.LastWriteTimeUtc = $date }
 
-# --- Zip portátil (à mão: ordem e datas fixas) ---
+# --- Zips (à mão: ordem e datas fixas) ---
 Add-Type -AssemblyName System.IO.Compression
+function New-Zip([string]$ZipPath, [string]$Folder) {
+    $names = [string[]](Get-ChildItem $Folder -Recurse -File |
+        ForEach-Object { $_.FullName.Substring($Folder.Length + 1).Replace('\', '/') })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $zipStream = [IO.File]::Create($ZipPath)
+    $zip = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Create)
+    foreach ($name in $names) {
+        $entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+        $entry.LastWriteTime = [DateTimeOffset]::new($date)
+        $out = $entry.Open()
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $Folder $name))
+        $out.Write($bytes, 0, $bytes.Length)
+        $out.Dispose()
+    }
+    $zip.Dispose()
+    $zipStream.Dispose()
+}
+
 $zipName = "rusc-downloader-$version-x64.zip"
 $zipPath = Join-Path $dist $zipName
-$names = [string[]]($files | ForEach-Object { $_.FullName.Substring($stage.Length + 1).Replace('\', '/') })
-[Array]::Sort($names, [StringComparer]::Ordinal)
-$zipStream = [IO.File]::Create($zipPath)
-$zip = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Create)
-foreach ($name in $names) {
-    $entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
-    $entry.LastWriteTime = [DateTimeOffset]::new($date)
-    $out = $entry.Open()
-    $bytes = [IO.File]::ReadAllBytes((Join-Path $stage $name))
-    $out.Write($bytes, 0, $bytes.Length)
-    $out.Dispose()
-}
-$zip.Dispose()
-$zipStream.Dispose()
+New-Zip $zipPath $stage
+
+# Pacote da extensão para enviar à Mozilla. Numa subpasta para não ir para a
+# página do lançamento: sem a assinatura dela, o Firefox não o instala.
+$firefox = Join-Path $dist 'firefox'
+New-Item $firefox -ItemType Directory | Out-Null
+New-Zip (Join-Path $firefox "rusc-downloader-$version-firefox.zip") (Join-Path $stage 'extension')
 
 # --- Instalador ---
 $iscc = @(

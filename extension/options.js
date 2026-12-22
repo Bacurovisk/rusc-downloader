@@ -1,7 +1,10 @@
-import { DEFAULTS } from "./rules.js";
+import { DEFAULTS, IS_FIREFOX } from "./rules.js";
 
 const form = document.getElementById("form");
 const saved = document.getElementById("saved");
+
+// No Firefox, Alt + clique num link não faz nada.
+if (IS_FIREFOX) form.elements.skipKey.querySelector('[value="alt"]').remove();
 
 function fill(s) {
   for (const [k, v] of Object.entries(s)) {

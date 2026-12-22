@@ -1,8 +1,9 @@
-//! Registro do host de native messaging no Chrome, Edge e Chromium.
+//! Registro do host de native messaging no Chrome, Edge, Chromium e Firefox.
 //!
 //! O navegador acha o host por uma chave em `HKCU` cujo valor padrão aponta
-//! para um manifesto JSON. Tudo fica no perfil do usuário: não precisa de
-//! administrador.
+//! para um manifesto JSON. O do Firefox é outro arquivo, porque autoriza a
+//! extensão de um jeito diferente. Tudo fica no perfil do usuário: não
+//! precisa de administrador.
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -15,17 +16,38 @@ pub const HOST_NAME: &str = "rusc.downloader";
 /// porque o `manifest.json` dela traz a chave pública (campo `key`).
 pub const EXTENSION_ID: &str = "fpdmlbnfgnmbndknmipdohabmeohhjgo";
 
-/// Chaves (em `HKCU`) onde cada navegador procura hosts.
-pub const BROWSER_KEYS: &[(&str, &str)] = &[
+/// ID da extensão no Firefox (`browser_specific_settings` do `manifest.json`).
+pub const FIREFOX_ID: &str = "rusc-downloader@bacurovisk.github.io";
+
+/// Formato do manifesto que o navegador lê.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Chromium,
+    Firefox,
+}
+
+/// Navegadores e a chave (em `HKCU`) onde cada um procura hosts.
+pub const BROWSER_KEYS: &[(&str, Family, &str)] = &[
     (
         "Google Chrome",
+        Family::Chromium,
         r"Software\Google\Chrome\NativeMessagingHosts",
     ),
     (
         "Microsoft Edge",
+        Family::Chromium,
         r"Software\Microsoft\Edge\NativeMessagingHosts",
     ),
-    ("Chromium", r"Software\Chromium\NativeMessagingHosts"),
+    (
+        "Chromium",
+        Family::Chromium,
+        r"Software\Chromium\NativeMessagingHosts",
+    ),
+    (
+        "Firefox",
+        Family::Firefox,
+        r"Software\Mozilla\NativeMessagingHosts",
+    ),
 ];
 
 /// Um ID de extensão do Chrome tem 32 letras de `a` a `p`.
@@ -33,31 +55,38 @@ pub fn is_valid_extension_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
-/// Conteúdo do manifesto do host.
-pub fn manifest_json(host_exe: &Path, extension_ids: &[String]) -> String {
-    let origins: Vec<String> = extension_ids
-        .iter()
-        .map(|id| format!("chrome-extension://{id}/"))
-        .collect();
-    let v = json!({
+/// Conteúdo do manifesto do host. `chrome_ids` só vale para os Chromium.
+pub fn manifest_json(family: Family, host_exe: &Path, chrome_ids: &[String]) -> String {
+    let mut v = json!({
         "name": HOST_NAME,
         "description": "Rusc Downloader",
         "path": host_exe.to_string_lossy(),
         "type": "stdio",
-        "allowed_origins": origins,
     });
+    match family {
+        Family::Chromium => {
+            v["allowed_origins"] = chrome_ids
+                .iter()
+                .map(|id| format!("chrome-extension://{id}/"))
+                .collect();
+        }
+        Family::Firefox => v["allowed_extensions"] = json!([FIREFOX_ID]),
+    }
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
 /// Onde o manifesto é gravado: `%LOCALAPPDATA%\Rusc Downloader\`.
-pub fn manifest_path() -> Result<PathBuf> {
+pub fn manifest_path(family: Family) -> Result<PathBuf> {
     let dir = dirs::data_local_dir()
         .context("pasta de dados do usuário não encontrada")?
         .join("Rusc Downloader");
-    Ok(dir.join(format!("{HOST_NAME}.json")))
+    Ok(dir.join(match family {
+        Family::Chromium => format!("{HOST_NAME}.json"),
+        Family::Firefox => format!("{HOST_NAME}.firefox.json"),
+    }))
 }
 
-/// Grava o manifesto e as chaves do registro.
+/// Grava os manifestos e as chaves do registro.
 pub fn install(extra_ids: &[String]) -> Result<()> {
     let exe = std::env::current_exe().context("caminho do rusc-host não encontrado")?;
     let mut ids = vec![EXTENSION_ID.to_owned()];
@@ -70,47 +99,50 @@ pub fn install(extra_ids: &[String]) -> Result<()> {
             ids.push(id.clone());
         }
     }
-    let manifest = manifest_path()?;
-    if let Some(dir) = manifest.parent() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("não foi possível criar {}", dir.display()))?;
+    for family in [Family::Chromium, Family::Firefox] {
+        let manifest = manifest_path(family)?;
+        if let Some(dir) = manifest.parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("não foi possível criar {}", dir.display()))?;
+        }
+        std::fs::write(&manifest, manifest_json(family, &exe, &ids))
+            .with_context(|| format!("não foi possível gravar {}", manifest.display()))?;
+        println!("Manifesto gravado em {}", manifest.display());
     }
-    std::fs::write(&manifest, manifest_json(&exe, &ids))
-        .with_context(|| format!("não foi possível gravar {}", manifest.display()))?;
-    println!("Manifesto gravado em {}", manifest.display());
     println!("Host: {}", exe.display());
-    for id in &ids {
+    for id in ids.iter().map(String::as_str).chain([FIREFOX_ID]) {
         println!("Extensão autorizada: {id}");
     }
-    registry::write(&manifest)?;
+    registry::write()?;
     println!("Pronto. Recarregue a extensão no navegador (ou reinicie o navegador).");
     Ok(())
 }
 
-/// Remove as chaves do registro e o manifesto.
+/// Remove as chaves do registro e os manifestos.
 pub fn uninstall() -> Result<()> {
     registry::remove()?;
-    let manifest = manifest_path()?;
-    match std::fs::remove_file(&manifest) {
-        Ok(()) => println!("Manifesto removido: {}", manifest.display()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).context("não foi possível remover o manifesto"),
+    for family in [Family::Chromium, Family::Firefox] {
+        let manifest = manifest_path(family)?;
+        match std::fs::remove_file(&manifest) {
+            Ok(()) => println!("Manifesto removido: {}", manifest.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context("não foi possível remover o manifesto"),
+        }
     }
     Ok(())
 }
 
 #[cfg(windows)]
 mod registry {
-    use super::{BROWSER_KEYS, HOST_NAME};
+    use super::{BROWSER_KEYS, HOST_NAME, manifest_path};
     use anyhow::{Context, Result};
-    use std::path::Path;
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
-    pub fn write(manifest: &Path) -> Result<()> {
+    pub fn write() -> Result<()> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let value = manifest.to_string_lossy().into_owned();
-        for (browser, base) in BROWSER_KEYS {
+        for (browser, family, base) in BROWSER_KEYS {
+            let value = manifest_path(*family)?.to_string_lossy().into_owned();
             let path = format!(r"{base}\{HOST_NAME}");
             let (key, _) = hkcu
                 .create_subkey(&path)
@@ -124,7 +156,7 @@ mod registry {
 
     pub fn remove() -> Result<()> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        for (browser, base) in BROWSER_KEYS {
+        for (browser, _, base) in BROWSER_KEYS {
             let path = format!(r"{base}\{HOST_NAME}");
             match hkcu.delete_subkey_all(&path) {
                 Ok(()) => println!("Removido de {browser}: HKCU\\{path}"),
@@ -141,15 +173,14 @@ mod registry {
 /// Fora do Windows não há registro; o manifesto basta para testes.
 #[cfg(not(windows))]
 mod registry {
-    use super::{BROWSER_KEYS, HOST_NAME};
+    use super::{BROWSER_KEYS, HOST_NAME, manifest_path};
     use anyhow::Result;
-    use std::path::Path;
 
-    pub fn write(manifest: &Path) -> Result<()> {
-        for (browser, base) in BROWSER_KEYS {
+    pub fn write() -> Result<()> {
+        for (browser, family, base) in BROWSER_KEYS {
             println!(
                 "(fora do Windows) {browser}: HKCU\\{base}\\{HOST_NAME} = {}",
-                manifest.display()
+                manifest_path(*family)?.display()
             );
         }
         Ok(())
@@ -169,6 +200,7 @@ mod tests {
     #[test]
     fn manifest_shape() {
         let m = manifest_json(
+            Family::Chromium,
             Path::new(r"C:\Rusc\rusc-host.exe"),
             &[EXTENSION_ID.to_owned()],
         );
@@ -179,6 +211,26 @@ mod tests {
         assert_eq!(
             v["allowed_origins"][0],
             format!("chrome-extension://{EXTENSION_ID}/")
+        );
+        assert!(v.get("allowed_extensions").is_none());
+    }
+
+    #[test]
+    fn firefox_manifest_shape() {
+        let m = manifest_json(Family::Firefox, Path::new(r"C:\Rusc\rusc-host.exe"), &[]);
+        let v: serde_json::Value = serde_json::from_str(&m).unwrap();
+        assert_eq!(v["name"], HOST_NAME);
+        assert_eq!(v["allowed_extensions"], json!([FIREFOX_ID]));
+        assert!(v.get("allowed_origins").is_none());
+    }
+
+    #[test]
+    fn firefox_id_matches_manifest() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../extension/manifest.json")).unwrap();
+        assert_eq!(
+            manifest["browser_specific_settings"]["gecko"]["id"],
+            FIREFOX_ID
         );
     }
 

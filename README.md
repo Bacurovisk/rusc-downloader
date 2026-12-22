@@ -62,7 +62,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Verificação com o Microsoft Defender: automática ao concluir (opcional) ou avulsa, com o resultado na lista | ✅ |
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
-| Captura pelo navegador: extensão para Chrome, Edge e Brave (MV3 + native messaging), sem hooks nem DLL | ✅ |
+| Captura pelo navegador: extensão para Chrome, Edge, Brave e Firefox (MV3 + native messaging), sem hooks nem DLL | ✅ |
 | Área de transferência: link de arquivo ou de vídeo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
 | Instalador por usuário, sem administrador, com atualização por cima e desinstalação limpa | ✅ |
 | Atualização pela janela, com a assinatura do instalador conferida (nada é baixado sem o clique) | ✅ |
@@ -70,7 +70,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 
 ### Planejado (v0.2+)
 
-- Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
+- Publicação da extensão nas lojas (no Firefox, é o que falta para ela ficar instalada de vez)
 - Vídeos: listas de reprodução inteiras e sites que exigem login
 - Plugins isolados (Lua/WASM)
 - Assinatura digital do Windows no instalador (para o SmartScreen)
@@ -87,7 +87,7 @@ Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para
                                                       ▲ named pipe
 ┌────────────┐  native messaging  ┌───────────┐       │ (mesmo protocolo)
 │  extensão  │ ─────────────────▶ │ rusc-host │ ──────┘
-│ Chrome/Edge│ ◀───────────────── │  (ponte)  │
+│ navegador  │ ◀───────────────── │  (ponte)  │
 └────────────┘   stdin/stdout     └───────────┘
 ```
 
@@ -99,7 +99,7 @@ O repositório é um workspace Cargo com quatro crates, mais a extensão e o ins
 | `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, filas e agendador, limite de velocidade, estado em SQLite e monitor da área de transferência. |
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
-| `extension/` | Extensão Manifest V3 para Chrome, Edge e Brave (JavaScript puro, sem build). |
+| `extension/` | Extensão Manifest V3 para Chrome, Edge, Brave e Firefox, a mesma pasta para todos (JavaScript puro, sem build). |
 | `installer/` | Instalador (Inno Setup), scripts que o geram e testam, e modelos dos manifestos do winget. |
 | `assets/` | Ícone dos executáveis e do instalador. |
 
@@ -254,8 +254,8 @@ powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 O `-ExecutionPolicy Bypass` vale só para esse comando: o Windows vem com a execução de scripts desligada
 ("a execução de scripts foi desabilitada neste sistema") e, assim, não é preciso mudar isso no PC.
 
-Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget e o
-`SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
+Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget, o pacote da
+extensão para a loja da Mozilla (`dist\firefox`) e o `SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
 
 O CI roda o mesmo script a cada push e depois o `installer\test.ps1`, que instala, atualiza com o
 programa aberto e desinstala numa máquina limpa, conferindo arquivos, registro e processos. O
@@ -304,6 +304,10 @@ logo no começo.
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
    conta do GitHub. Troque o número no título a cada versão.
+
+5. Firefox, se a extensão mudou: envie o zip de `dist\firefox` à Mozilla (veja
+   [Publicar na loja da Mozilla](#publicar-na-loja-da-mozilla)). Ele também vem no artefato
+   `rusc-downloader-windows-x64` da página da execução do CI.
 
 O repositório precisa estar **público**: num repositório privado, ninguém consegue baixar os arquivos,
 e o winget e o Scoop não funcionam.
@@ -497,6 +501,9 @@ Filas na janela:
 
 ## Extensão do navegador (Chrome, Edge e Brave)
 
+No Firefox a instalação e alguns detalhes são diferentes: veja
+[Extensão no Firefox](#extensão-no-firefox).
+
 Testada no Chrome, no Edge e no Brave (Windows). O Brave usa o mesmo registro feito
 pelo `rusc-host.exe --install`; não precisa de passo extra.
 
@@ -522,7 +529,8 @@ Recursos:
 - **Regras** (botão da extensão → *Regras de captura…*): ligar/desligar a captura, tamanho
   mínimo (padrão 1 MB), capturar só certas extensões, nunca capturar certas extensões ou sites.
 - **Tecla para pular** (padrão **Alt**, configurável: Shift, Ctrl ou nenhuma): segure-a ao
-  clicar no link e o download fica com o navegador. No popup há também *Pular o próximo*.
+  clicar no link e o download fica com o navegador. O Ctrl só vale no clique, para atalhos como
+  Ctrl+C não contarem. No popup há também *Pular o próximo*.
 - Sempre ficam com o navegador: janelas anônimas, links `blob:`/`data:`, downloads sem
   tamanho conhecido (a menos que a extensão do arquivo esteja na lista de captura) e os
   iniciados pela própria extensão.
@@ -557,15 +565,16 @@ do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: d
    cargo build --workspace --release
    ```
 
-2. Registre o host para Chrome, Edge e Chromium (só `HKCU`, não precisa de administrador):
+2. Registre o host para Chrome, Edge, Chromium e Firefox (só `HKCU`, não precisa de administrador):
 
    ```powershell
    .\target\release\rusc-host.exe --install
    ```
 
    Isso grava `%LOCALAPPDATA%\Rusc Downloader\rusc.downloader.json` (com o caminho do
-   `rusc-host.exe`) e as chaves `HKCU\Software\Google\Chrome\NativeMessagingHosts\rusc.downloader`,
-   `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\rusc.downloader` e a do Chromium.
+   `rusc-host.exe`), o `rusc.downloader.firefox.json` ao lado dele e as chaves `HKCU\Software\Google\Chrome\NativeMessagingHosts\rusc.downloader`,
+   `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\rusc.downloader`,
+   `HKCU\Software\Mozilla\NativeMessagingHosts\rusc.downloader` e a do Chromium.
    Rode de novo se mover a pasta. Para desfazer: `rusc-host.exe --uninstall`.
    Só um registro vale por vez: instalar o Rusc faz o navegador voltar a usar a versão instalada.
 
@@ -582,6 +591,49 @@ do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: d
 
 Depuração: em `chrome://extensions` (ou `edge://extensions`), clique em **service worker** na
 extensão para ver o console. Testes das regras: `node --test extension/test/rules.test.mjs`.
+
+## Extensão no Firefox
+
+É a mesma pasta `extension`, para o Firefox 140 ou mais novo no computador. Regras, menu de contexto, popup e
+o envio ao Rusc são os mesmos. O que muda:
+
+- **A captura acontece com o download já iniciado.** O Firefox não tem o
+  `downloads.onDeterminingFilename`; a extensão usa o `downloads.onCreated`. O download aparece por um
+  instante na lista do Firefox e só é cancelado depois que o Rusc aceita. Se o Rusc não responder, ele
+  segue no Firefox sem recomeçar.
+- Se o Firefox terminar antes de o Rusc responder (arquivo pequeno em conexão rápida), o arquivo fica
+  com o Firefox e não é baixado de novo.
+- **A tecla de pular é o Ctrl**, porque no Firefox Alt + clique num link não faz nada. Também pode ser Shift.
+- Em abas contêiner, os cookies enviados são os do contêiner de onde veio o download.
+- Ao instalar, o Firefox avisa que a extensão transmite a atividade de navegação e o conteúdo de sites:
+  são o link, a página de origem e os cookies do download, enviados só ao Rusc, no seu PC. A Mozilla
+  exige declarar isso também quando o destino é um programa local.
+
+### Testar no Firefox
+
+O Firefox comum só instala de vez extensões assinadas pela Mozilla. Enquanto a do Rusc não está na loja,
+ela pode ser carregada até o Firefox ser fechado:
+
+1. Registre o host. O instalador faz isso a partir da versão seguinte à 0.2.0; pelo código, compile e
+   rode `.\target\release\rusc-host.exe --install`.
+2. Abra `about:debugging#/runtime/this-firefox` e clique em **Carregar extensão temporária...**.
+3. Escolha o arquivo `manifest.json` da pasta `extension`.
+4. Clique no ícone da extensão (no botão de peça de quebra-cabeça): deve aparecer **Conectado ao Rusc**.
+
+O console fica no botão **Inspecionar**, na mesma página.
+
+### Publicar na loja da Mozilla
+
+Só o dono do projeto precisa disto, com uma conta em [addons.mozilla.org](https://addons.mozilla.org/developers/):
+
+1. Gere o pacote com o `installer\build.ps1`: ele sai em `dist\firefox\rusc-downloader-<versão>-firefox.zip`.
+2. No painel da Mozilla, envie esse zip como extensão **listada** (*On this site*): a instalação passa a
+   ser um clique e o Firefox atualiza a extensão sozinho. A Mozilla recusa versão repetida, então cada
+   envio precisa de um número novo.
+3. Quando perguntarem pelo código-fonte, responda que não há código gerado nem minificado.
+
+O ID `rusc-downloader@bacurovisk.github.io`, no `manifest.json`, é o que o `rusc-host` autoriza: não o
+mude depois de publicar.
 
 ## Contribuir
 

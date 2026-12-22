@@ -1,6 +1,9 @@
 // Regras de captura: funções puras, sem APIs do navegador (testadas com
 // `node --test extension/test`).
 
+/** Páginas e segundo plano da extensão no Firefox. */
+export const IS_FIREFOX = globalThis.location?.protocol === "moz-extension:";
+
 /** Configurações padrão (guardadas em chrome.storage.sync). */
 export const DEFAULTS = Object.freeze({
   /** Captura ligada. */
@@ -13,8 +16,9 @@ export const DEFAULTS = Object.freeze({
   ignoreExtensions: "",
   /** Sites (domínios) que ficam sempre com o navegador; vale para subdomínios. */
   ignoreHosts: "",
-  /** Tecla que, segurada ao clicar, deixa o download com o navegador: alt, shift, ctrl ou none. */
-  skipKey: "alt",
+  /** Tecla que, segurada ao clicar, deixa o download com o navegador: alt, shift, ctrl ou none.
+   *  O padrão muda no Firefox porque nele Alt + clique num link não faz nada. */
+  skipKey: IS_FIREFOX ? "ctrl" : "alt",
   /** Mostra a janela do Rusc quando um download é capturado. */
   showWindow: true,
 });
