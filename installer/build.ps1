@@ -6,7 +6,7 @@ Gera em dist\ tudo o que vai para um lançamento:
   SHA256SUMS                               hashes dos arquivos acima
   winget\                                  manifestos para enviar ao winget
   firefox\                                 extensão para enviar à loja da Mozilla
-  chrome\                                  extensão para enviar à Chrome Web Store
+  chrome\                                  extensão para enviar às lojas do Chrome e do Edge
 
 Uso: .\installer\build.ps1
 Precisa do Rust, das Build Tools do Visual Studio e do Inno Setup 6
@@ -119,17 +119,20 @@ $firefox = Join-Path $dist 'firefox'
 New-Item $firefox -ItemType Directory | Out-Null
 New-Zip (Join-Path $firefox "rusc-downloader-$version-firefox.zip") (Join-Path $stage 'extension')
 
-# O da Chrome Web Store vai sem o campo "key": é a loja que define o ID.
+# O mesmo zip serve à Chrome Web Store e à loja do Edge. Vai sem "key" (é a
+# loja que define o ID) e sem o que é só do Firefox: o Edge recusa
+# "background.scripts".
 $chrome = Join-Path $dist 'chrome'
 $chromeExt = Join-Path $chrome 'extension'
 New-Item $chrome -ItemType Directory | Out-Null
 Copy-Item (Join-Path $stage 'extension') $chromeExt -Recurse
-$manifest = Join-Path $chromeExt 'manifest.json'
-$text = [IO.File]::ReadAllText($manifest)
-$noKey = $text -replace '(?m)^\s*"key": "[^"]+",\r?\n', ''
-if ($noKey -eq $text) { throw 'Campo "key" não encontrado no extension/manifest.json' }
-Write-Text $manifest $noKey
-New-Zip (Join-Path $chrome "rusc-downloader-$version-chrome.zip") $chromeExt
+$manifestPath = Join-Path $chromeExt 'manifest.json'
+$manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+$manifest.PSObject.Properties.Remove('key')
+$manifest.PSObject.Properties.Remove('browser_specific_settings')
+$manifest.background.PSObject.Properties.Remove('scripts')
+Write-Text $manifestPath ($manifest | ConvertTo-Json -Depth 5)
+New-Zip (Join-Path $chrome "rusc-downloader-$version-chrome-edge.zip") $chromeExt
 Remove-Item $chromeExt -Recurse
 
 # --- Instalador ---

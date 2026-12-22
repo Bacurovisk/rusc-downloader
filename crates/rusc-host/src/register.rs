@@ -18,7 +18,10 @@ pub const EXTENSION_ID: &str = "fpdmlbnfgnmbndknmipdohabmeohhjgo";
 
 /// ID que a Chrome Web Store deu à extensão. Também vale no Edge e no Brave,
 /// que instalam dessa loja.
-pub const STORE_ID: &str = "nolnkpgjmjgjnlchkjglelpeffgcedak";
+pub const CHROME_STORE_ID: &str = "nolnkpgjmjgjnlchkjglelpeffgcedak";
+
+/// ID que a loja do Edge deu à extensão.
+pub const EDGE_STORE_ID: &str = "lpmcfpcfpfgjfpclnpebcanplohmamfk";
 
 /// ID da extensão no Firefox (`browser_specific_settings` do `manifest.json`).
 pub const FIREFOX_ID: &str = "rusc-downloader@bacurovisk.github.io";
@@ -93,7 +96,9 @@ pub fn manifest_path(family: Family) -> Result<PathBuf> {
 /// Grava os manifestos e as chaves do registro.
 pub fn install(extra_ids: &[String]) -> Result<()> {
     let exe = std::env::current_exe().context("caminho do rusc-host não encontrado")?;
-    let mut ids = vec![STORE_ID.to_owned(), EXTENSION_ID.to_owned()];
+    let mut ids = [CHROME_STORE_ID, EDGE_STORE_ID, EXTENSION_ID]
+        .map(str::to_owned)
+        .to_vec();
     for id in extra_ids {
         anyhow::ensure!(
             is_valid_extension_id(id),
@@ -241,7 +246,8 @@ mod tests {
     #[test]
     fn extension_id_validation() {
         assert!(is_valid_extension_id(EXTENSION_ID));
-        assert!(is_valid_extension_id(STORE_ID));
+        assert!(is_valid_extension_id(CHROME_STORE_ID));
+        assert!(is_valid_extension_id(EDGE_STORE_ID));
         assert!(!is_valid_extension_id("abc"));
         assert!(!is_valid_extension_id(&"z".repeat(32)));
     }

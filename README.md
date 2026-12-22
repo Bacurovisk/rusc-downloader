@@ -3,7 +3,7 @@
 Gerenciador de downloads **open source e 100% gratuito** para Windows, escrito em Rust.
 Leve no uso de memória, com interface simples e direta.
 
-> Status: **v0.3.0**, com a extensão para Firefox e a ação ao terminar uma fila.
+> Status: **v0.3.1**, com a extensão para Firefox e a ação ao terminar uma fila.
 
 ## Instalar
 
@@ -291,7 +291,7 @@ logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.3.0` e `git push origin v0.3.0`.
+2. Crie e envie a tag: `git tag v0.3.1` e `git push origin v0.3.1`.
 3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
    *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
    a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
@@ -299,7 +299,7 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.3.0" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.3.1" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
@@ -557,7 +557,8 @@ O instalador já registra o `rusc-host.exe` nos navegadores. Falta carregar a ex
 Depois de atualizar o Rusc, clique em **Recarregar** (↻) na extensão, ou reinicie o navegador.
 
 O ID da extensão carregada pela pasta deve ser `fpdmlbnfgnmbndknmipdohabmeohhjgo` (fixo graças ao campo `key`
-do `manifest.json`); o da Chrome Web Store é `nolnkpgjmjgjnlchkjglelpeffgcedak`. O host autoriza os dois. Para autorizar outro ID:
+do `manifest.json`); o da Chrome Web Store é
+`nolnkpgjmjgjnlchkjglelpeffgcedak` e o da loja do Edge, `lpmcfpcfpfgjfpclnpebcanplohmamfk`. O host autoriza os três. Para autorizar outro ID:
 `rusc-host.exe --install --extension-id <ID>`.
 
 ### Testar a extensão a partir do código
@@ -584,7 +585,7 @@ do `manifest.json`); o da Chrome Web Store é `nolnkpgjmjgjnlchkjglelpeffgcedak`
 3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.3.0** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.3.1** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
@@ -600,8 +601,9 @@ extensão para ver o console. Testes das regras: `node --test extension/test/rul
 Só o dono do projeto precisa disto. A loja atende Chrome, Brave e Edge (no Edge, o usuário permite antes as
 extensões de outras lojas).
 
-1. Gere o pacote com o `installer\build.ps1`: ele sai em `dist\chrome\rusc-downloader-<versão>-chrome.zip`,
-   sem o campo `key` do `manifest.json`, porque é a loja que define o ID.
+1. Gere o pacote com o `installer\build.ps1`: ele sai em
+   `dist\chrome\rusc-downloader-<versão>-chrome-edge.zip`, sem o campo `key` do `manifest.json` (é a loja que
+   define o ID) e sem os campos que só o Firefox usa.
 2. No [painel](https://chrome.google.com/webstore/devconsole), abra o item **Rusc Downloader** (ID
    `nolnkpgjmjgjnlchkjglelpeffgcedak`, já autorizado no `rusc-host` a partir da 0.3.0) e envie o zip na aba
    do pacote.
@@ -611,6 +613,13 @@ extensões de outras lojas).
 
 Quem usava a extensão carregada pela pasta deve removê-la ao instalar a da loja: as duas juntas capturariam o
 mesmo download.
+
+### Publicar na loja do Edge
+
+O zip é o mesmo do Chrome: envie-o no [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/).
+O formulário aceita os mesmos textos de [`assets/loja/chrome.md`](assets/loja/chrome.md). O ID lá é outro
+(**CRX ID** `lpmcfpcfpfgjfpclnpebcanplohmamfk`), autorizado no `rusc-host` a partir da 0.3.1: publique antes essa
+versão do Rusc, ou uma mais nova.
 
 ## Extensão no Firefox
 
