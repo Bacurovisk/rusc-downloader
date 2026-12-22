@@ -11,13 +11,14 @@ slint::include_modules!();
 mod finish;
 mod format;
 mod queues;
+mod rules;
 mod update;
 mod video;
 
 use queues::View;
 use rusc_ipc::{
     AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishInfo, MoveTo,
-    PROTOCOL_VERSION, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, ScanState,
+    PROTOCOL_VERSION, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, Rule, ScanState,
     ServerMessage, Settings, SettingsPatch, ToolsInfo, read_message, transport, write_message,
 };
 use slint::{ModelRc, Weak};
@@ -34,6 +35,7 @@ enum UiUpdate {
     Queues(Vec<QueueInfo>),
     QueueUpsert(QueueInfo),
     QueueRemoved(QueueId),
+    Rules(Vec<Rule>),
     Status(String),
     /// Trazer a janela para a frente (pedido do ícone na bandeja).
     Show,
@@ -381,6 +383,38 @@ fn main() -> anyhow::Result<()> {
             let _ = tx.send(Request::Reorder { id: id.into(), to });
         });
     }
+    {
+        let weak = window.as_weak();
+        window.on_edit_rule(move |index| {
+            if let Some(w) = weak.upgrade() {
+                VIEW.with_borrow(|v| rules::edit(&w, index, &v.queues));
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_save_rule(move |form| {
+            let _ = tx.send(VIEW.with_borrow(|v| rules::save(&form, &v.queues)));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_toggle_rule(move |index, on| {
+            let _ = tx.send(rules::toggle(index, on));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_remove_rule(move |index| {
+            let _ = tx.send(rules::remove(index));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_shift_rule(move |index, up| {
+            let _ = tx.send(rules::shift(index, up));
+        });
+    }
     let weak = window.as_weak();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -417,9 +451,19 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
             UiUpdate::Tools(t) => VIEW.with_borrow_mut(|v| v.set_tools(&w, t)),
             UiUpdate::AppUpdate(u) => update::set(&w, u),
             UiUpdate::Finish(f) => finish::set(&w, &f),
-            UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| v.set_queues(&w, list)),
-            UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| v.upsert_queue(&w, q)),
-            UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| v.remove_queue(&w, id)),
+            UiUpdate::Rules(list) => VIEW.with_borrow(|v| rules::set(&w, list, &v.queues)),
+            UiUpdate::Queues(list) => VIEW.with_borrow_mut(|v| {
+                v.set_queues(&w, list);
+                rules::refresh(&w, &v.queues);
+            }),
+            UiUpdate::QueueUpsert(q) => VIEW.with_borrow_mut(|v| {
+                v.upsert_queue(&w, q);
+                rules::refresh(&w, &v.queues);
+            }),
+            UiUpdate::QueueRemoved(id) => VIEW.with_borrow_mut(|v| {
+                v.remove_queue(&w, id);
+                rules::refresh(&w, &v.queues);
+            }),
             UiUpdate::Settings(s) => {
                 // Não desfaz o que o usuário ainda está digitando.
                 if !LIMITS_TIMER.with(slint::Timer::running) {
@@ -656,6 +700,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
                 protocol: PROTOCOL_VERSION,
             },
             Request::ListQueues,
+            Request::ListRules,
             Request::List,
             Request::GetSettings,
             Request::GetTools,
@@ -729,6 +774,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
                 ResponseData::Settings(s) => apply(weak, UiUpdate::Settings(s)),
                 ResponseData::Queues(list) => apply(weak, UiUpdate::Queues(list)),
                 ResponseData::Queue(q) => apply(weak, UiUpdate::QueueUpsert(q)),
+                ResponseData::Rules(list) => apply(weak, UiUpdate::Rules(list)),
                 ResponseData::Tools(t) => apply(weak, UiUpdate::Tools(t)),
                 ResponseData::AppUpdate(u) => apply(weak, UiUpdate::AppUpdate(u)),
                 ResponseData::Finish(f) => apply(weak, UiUpdate::Finish(f)),
@@ -747,6 +793,7 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
             Event::SettingsChanged { settings } => apply(weak, UiUpdate::Settings(settings)),
             Event::QueueChanged { queue } => apply(weak, UiUpdate::QueueUpsert(queue)),
             Event::QueueRemoved { id } => apply(weak, UiUpdate::QueueRemoved(id)),
+            Event::RulesChanged { rules } => apply(weak, UiUpdate::Rules(rules)),
             Event::ShowWindow => apply(weak, UiUpdate::Show),
             Event::ClipboardOffer {
                 url,

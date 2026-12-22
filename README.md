@@ -56,6 +56,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Várias filas, cada uma com seu limite de downloads simultâneos (e um limite total opcional); mover entre filas e reordenar | ✅ |
 | Agendador por fila (horário de início e fim, dias da semana, "Iniciar agora") | ✅ |
 | Ação ao terminar uma fila: suspender, hibernar ou desligar o PC, com 1 minuto para cancelar | ✅ |
+| Regras automáticas: o tipo do arquivo e o site escolhem a subpasta e a fila | ✅ |
 | Limite global de velocidade | ✅ |
 | "Atualizar link" para retomar links expirados | ✅ |
 | Mark-of-the-Web nos arquivos baixados, pela API oficial do Windows (`IAttachmentExecute`) | ✅ |
@@ -72,7 +73,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 
 - Publicação da extensão nas lojas (no Firefox, é o que falta para ela ficar instalada de vez)
 - Vídeos: listas de reprodução inteiras e sites que exigem login
-- Plugins isolados (Lua/WASM)
+- Plugins isolados (Lua)
 - Assinatura digital do Windows no instalador (para o SmartScreen)
 
 Fora de escopo: limitações do próprio servidor ou da sua banda (não dá para resolver por software).
@@ -135,7 +136,7 @@ só conexão TCP, anulando o ganho do multi-conexão.
 - O núcleo dorme até o próximo início ou fim de horário e acorda exatamente nele (sem
   ficar verificando de tempos em tempos); editar uma fila recalcula na hora. Por segurança
   (mudança do relógio, PC voltando da suspensão) ele confere de novo no máximo a cada 5 minutos. Filas, ordem e horários ficam no SQLite
-  (schema v6; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
+  (schema v7; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
   já estava configurado). A migração é tudo ou nada, e abrir uma versão antiga do Rusc num banco mais
   novo não atrapalha a próxima atualização.
 - **Limite total** (opcional): máximo de downloads ao mesmo tempo somando todas as filas
@@ -166,6 +167,27 @@ fila terminar; o rodapé da janela lembra quais filas têm uma ação.
 - Em PCs com o modo de espera moderno (S0, comum em notebooks), suspender é desligar a tela: o próprio
   Windows entra em espera em seguida.
 
+### Regras automáticas
+
+Uma regra diz para onde vai cada tipo de download, sem escolher a cada vez. Exemplos: *compactados vão
+para a subpasta Compactados*; *tudo de exemplo.com entra na fila Noite*. Crie em **Configurações** →
+**Regras automáticas** → **Editar regras**.
+
+- **Condição**: tipo de arquivo (compactados, programas, imagens de disco, vídeos, áudio, documentos,
+  fotos e imagens, ou as extensões que você escrever) e site. O site inclui os subdomínios e vale também
+  para a página de onde o download saiu, quando o navegador a informa.
+- **Resultado**: uma subpasta da pasta de downloads (pode ter níveis, como `Vídeos\Aulas`; é criada
+  quando precisa), uma fila, ou as duas. Não dá para sair da pasta de downloads.
+- **Vale a primeira regra ligada que combinar**, de cima para baixo. As setas mudam a ordem.
+- **O que você escolhe à mão vale mais.** Se o rodapé mostra uma fila, e não "Todas as filas", o que for
+  adicionado pela janela entra nela, mas a subpasta da regra continua valendo. Mover um download de fila
+  também vale mais que a regra.
+- Muitos links não dizem o nome do arquivo. Nesse caso a regra decide quando o servidor responde, antes de
+  o arquivo ser criado; se a fila for outra, o download vai para o fim dela e espera a vez.
+- Vídeos do `yt-dlp` combinam com **Vídeos**, ou com **Áudio** quando se pede só o áudio.
+- Criar ou mudar uma regra não mexe nos arquivos já baixados nem nos downloads já iniciados.
+- Excluir uma fila faz as regras dela apontarem para a Principal.
+
 ### Protocolo IPC
 
 Cada mensagem é um JSON UTF-8 precedido de um `u32` little-endian com o tamanho
@@ -182,6 +204,8 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 {"id": 5, "method": "add_queue", "params": {"name": "Noite", "max_concurrent": 2,
   "schedule": {"enabled": true, "start": 60, "stop": 420, "days": 31}}}   // 01:00–07:00, seg a sex
 {"id": 6, "method": "move_to_queue", "params": {"id": 7, "queue_id": 2}}
+{"id": 8, "method": "set_rules", "params": {"rules": [
+  {"kind": "archive", "site": "exemplo.com", "folder": "Compactados", "queue_id": 2}]}}
 {"id": 7, "method": "reorder", "params": {"id": 7, "to": "top"}}          // top, up, down, bottom
 
 // núcleo → cliente
@@ -192,9 +216,12 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
-`remove_queue`, `start_queue_now`, `get_finish`, `cancel_finish`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
+`remove_queue`, `start_queue_now`, `list_rules`, `set_rules`, `get_finish`, `cancel_finish`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
 `update_tools`, `get_app_update`, `check_app_update`, `install_app_update`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
+`set_rules` troca a lista inteira de regras, na ordem em que são conferidas; `rules_changed` avisa da mudança.
+`kind`: `any`, `archive`, `program`, `disk_image`, `video`, `audio`, `document`, `image` ou `other` (com
+`extensions`). `folder` e `queue_id` são opcionais, mas a regra precisa de um dos dois; `enabled` começa ligado.
 `on_finish` em `add_queue`/`update_queue` é a ação ao terminar (`nothing`, `sleep`, `hibernate` ou
 `shutdown`; sem ele, `nothing`). `finish_changed` traz a contagem regressiva, a cada segundo, ou o erro da
 última ação; `cancel_finish` cancela a contagem.
@@ -481,6 +508,7 @@ mudança vale na hora, sem botão de aplicar:
 
 - **Velocidade máxima (KiB/s)** e **Downloads ao mesmo tempo** (somando todas as filas), ambos com
   `0` = sem limite.
+- **Regras automáticas**: abre a lista de regras (veja [Regras automáticas](#regras-automáticas)).
 - **Qualidade padrão dos vídeos** e **Procurar atualizações** dos componentes de vídeo.
 - **Procurar atualizações** e **Avisar quando houver versão nova do Rusc** (veja
   [Atualizações do Rusc](#atualizações-do-rusc)).

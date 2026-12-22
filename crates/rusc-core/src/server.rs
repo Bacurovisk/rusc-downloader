@@ -182,6 +182,8 @@ async fn dispatch(
                 ResponseData::Ok
             }
             Request::StartQueueNow { id } => ResponseData::Queue(engine.start_queue_now(id)?),
+            Request::ListRules => ResponseData::Rules(engine.rules()),
+            Request::SetRules { rules } => ResponseData::Rules(engine.set_rules(rules)?),
             Request::GetFinish => ResponseData::Finish(engine.finish_info()),
             Request::CancelFinish => ResponseData::Finish(engine.cancel_finish()),
             Request::MoveToQueue { id, queue_id } => {

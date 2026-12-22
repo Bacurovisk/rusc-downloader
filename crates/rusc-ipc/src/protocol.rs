@@ -232,7 +232,8 @@ pub struct DownloadInfo {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AddDownload {
     pub url: String,
-    /// Pasta de destino. `None` usa a pasta padrão das configurações.
+    /// Pasta de destino. `None` usa a pasta padrão das configurações, com a
+    /// subpasta da regra automática que combinar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
     /// Nome do arquivo. `None` descobre pelo servidor/URL.
@@ -254,7 +255,7 @@ pub struct AddDownload {
     /// Adiciona pausado, sem entrar na fila.
     #[serde(default)]
     pub start_paused: bool,
-    /// Fila de destino. `None` usa a fila Principal.
+    /// Fila de destino. `None` usa a da regra automática que combinar ou a Principal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_id: Option<QueueId>,
     /// Baixar como vídeo, com o yt-dlp, nesta qualidade. `None` decide pelo
@@ -432,6 +433,59 @@ pub struct QueueInfo {
     pub on_finish: FinishAction,
 }
 
+/// Tipo de arquivo numa regra automática. As extensões de cada um ficam no núcleo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    #[default]
+    Any,
+    Archive,
+    Program,
+    DiskImage,
+    Video,
+    Audio,
+    Document,
+    Image,
+    /// As extensões estão em [`Rule::extensions`].
+    Other,
+}
+
+impl FileKind {
+    pub const ALL: [Self; 9] = [
+        Self::Any,
+        Self::Archive,
+        Self::Program,
+        Self::DiskImage,
+        Self::Video,
+        Self::Audio,
+        Self::Document,
+        Self::Image,
+        Self::Other,
+    ];
+}
+
+/// Regra automática: downloads deste tipo e deste site vão para esta subpasta
+/// e esta fila. Vale a primeira da lista que combinar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: FileKind,
+    /// Só para [`FileKind::Other`], sem o ponto (ex.: `srt`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// Domínio (os subdomínios contam). Vazio = qualquer site.
+    #[serde(default)]
+    pub site: String,
+    /// Subpasta da pasta de downloads, com `/` entre os níveis. Vazia = não muda.
+    #[serde(default)]
+    pub folder: String,
+    /// `None` = não muda a fila.
+    #[serde(default)]
+    pub queue_id: Option<QueueId>,
+}
+
 /// Para onde mover um download dentro da própria fila.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -544,6 +598,12 @@ pub enum Request {
     StartQueueNow {
         id: QueueId,
     },
+    /// Regras automáticas, na ordem em que são conferidas.
+    ListRules,
+    /// Troca a lista inteira de regras. Só vale para os downloads seguintes.
+    SetRules {
+        rules: Vec<Rule>,
+    },
     /// Situação da ação ao terminar uma fila.
     GetFinish,
     /// Cancela a contagem regressiva (ou dispensa o erro da última ação).
@@ -604,6 +664,7 @@ pub enum ResponseData {
     Settings(Settings),
     Queue(QueueInfo),
     Queues(Vec<QueueInfo>),
+    Rules(Vec<Rule>),
     Tools(ToolsInfo),
     AppUpdate(AppUpdate),
     Finish(FinishInfo),
@@ -636,6 +697,10 @@ pub enum Event {
     },
     QueueRemoved {
         id: QueueId,
+    },
+    /// As regras automáticas mudaram.
+    RulesChanged {
+        rules: Vec<Rule>,
     },
     /// Uma fila com ação ao terminar acabou: contagem regressiva (um evento
     /// por segundo), cancelamento ou erro.
@@ -736,6 +801,28 @@ mod tests {
             }
             other => panic!("inesperado: {other:?}"),
         }
+    }
+
+    #[test]
+    fn rules_with_defaults() {
+        let env: RequestEnvelope = serde_json::from_str(
+            r#"{"id":6,"method":"set_rules","params":{"rules":[{"kind":"disk_image","folder":"ISOs"}]}}"#,
+        )
+        .unwrap();
+        let Request::SetRules { rules } = env.request else {
+            panic!("esperava set_rules");
+        };
+        assert_eq!(
+            rules,
+            [Rule {
+                enabled: true,
+                kind: FileKind::DiskImage,
+                extensions: Vec::new(),
+                site: String::new(),
+                folder: "ISOs".into(),
+                queue_id: None,
+            }]
+        );
     }
 
     #[test]

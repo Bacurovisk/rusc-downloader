@@ -12,6 +12,7 @@
 //! * [`mark`]: Mark-of-the-Web; [`defender`]: verificação com o Microsoft Defender.
 //! * [`proc`]: programas externos sem console e sem deixar órfãos.
 //! * [`power`]: suspende, hiberna ou desliga o PC quando uma fila termina.
+//! * [`rules`]: regras automáticas (tipo e site do arquivo decidem a subpasta e a fila).
 //! * [`window`]: abre ou traz para a frente a janela (`rusc-ui`).
 //! * [`icon`]: ícone da bandeja desenhado em código.
 
@@ -28,6 +29,7 @@ pub mod mark;
 pub mod power;
 pub mod proc;
 pub mod ratelimit;
+pub mod rules;
 pub mod segment;
 pub mod server;
 pub mod store;

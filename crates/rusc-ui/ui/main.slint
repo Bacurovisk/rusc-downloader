@@ -203,6 +203,26 @@ export struct QueueForm {
     on-finish: int,
 }
 
+// Linha da tela de regras automáticas.
+export struct RuleItem {
+    enabled: bool,
+    title: string,
+    detail: string,
+}
+
+// Campos do painel "Nova regra" / "Editar regra".
+export struct RuleForm {
+    // -1 = regra nova.
+    index: int,
+    // Tipo de arquivo, na ordem da lista de opções (8 = outras extensões).
+    kind: int,
+    extensions: string,
+    site: string,
+    folder: string,
+    // 0 = não mudar, `n` = n-ésima fila.
+    queue: int,
+}
+
 export component MainWindow inherits Window {
     title: "Rusc Downloader";
     icon: @image-url("icons/app.png");
@@ -277,6 +297,15 @@ export component MainWindow inherits Window {
     in-out property <bool> editing-queue;
     in-out property <QueueForm> form;
 
+    // Regras automáticas: outra tela, aberta pela de configurações.
+    in-out property <bool> show-rules;
+    in property <[RuleItem]> rules;
+    // "2 ligadas".
+    in property <string> rules-summary;
+    in property <[string]> rule-queue-choices: ["Não mudar"];
+    in-out property <bool> editing-rule;
+    in-out property <RuleForm> rule-form;
+
     callback add-url(string, int);
     callback set-video-quality(int);
     callback install-tools();
@@ -309,6 +338,19 @@ export component MainWindow inherits Window {
     // Cancela a contagem regressiva ou dispensa o erro.
     callback cancel-finish();
     callback move-to-queue(int, int);
+    // -1 = regra nova.
+    callback edit-rule(int);
+    callback save-rule(RuleForm);
+    callback toggle-rule(int, bool);
+    callback remove-rule(int);
+    // true = para cima.
+    callback shift-rule(int, bool);
+
+    // Sair das configurações sai também das regras.
+    changed show-settings => {
+        root.show-rules = false;
+        root.editing-rule = false;
+    }
     // Vez na fila: 0 = primeiro, 1 = antes, 2 = depois, 3 = último.
     callback reorder(int, int);
 
@@ -676,7 +718,7 @@ export component MainWindow inherits Window {
             }
 
             // Tela de configurações: cada mudança vale na hora.
-            if root.show-settings: VerticalLayout {
+            if root.show-settings && !root.show-rules: VerticalLayout {
                 width: 100%;
                 height: 100%;
                 padding-left: 4px;
@@ -708,6 +750,18 @@ export component MainWindow inherits Window {
                         value <=> root.max-total;
                         edited => {
                             root.limits-edited();
+                        }
+                    }
+                }
+
+                SettingRow {
+                    label: "Regras automáticas";
+                    note: root.rules-summary;
+                    Button {
+                        width: 170px;
+                        text: "Editar regras";
+                        clicked => {
+                            root.show-rules = true;
                         }
                     }
                 }
@@ -780,6 +834,237 @@ export component MainWindow inherits Window {
                 if root.other-antivirus != "": SettingRow {
                     label: "Antivírus ativo: " + root.other-antivirus;
                     note: "verificação com o Defender indisponível";
+                }
+            }
+
+            // Regras automáticas: vale a primeira que combinar.
+            if root.show-rules: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    Text {
+                        text: "Regras automáticas";
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    HelpIcon {
+                        tip: "Vale a primeira regra que combinar, de cima para baixo.\nA subpasta fica dentro da pasta de downloads.\nA fila escolhida no rodapé vale mais que a da regra.";
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Voltar";
+                        clicked => {
+                            root.editing-rule = false;
+                            root.show-rules = false;
+                        }
+                    }
+
+                    Button {
+                        text: "Nova regra";
+                        primary: true;
+                        enabled: !root.editing-rule;
+                        clicked => {
+                            root.edit-rule(-1);
+                        }
+                    }
+                }
+
+                if root.rules.length == 0: Text {
+                    text: "Nenhuma regra ainda. Exemplo: compactados vão para a subpasta Compactados.";
+                    color: #808080;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+
+                if root.rules.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for rule[i] in root.rules: Rectangle {
+                        height: 44px;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: #88888840;
+                        }
+
+                        HorizontalLayout {
+                            // Espaço para a barra de rolagem.
+                            padding-right: 14px;
+                            spacing: 8px;
+
+                            CheckBox {
+                                checked: rule.enabled;
+                                enabled: !root.editing-rule;
+                                accessible-label: "Regra ligada: " + rule.title;
+                                toggled => {
+                                    root.toggle-rule(i, self.checked);
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: rule.title;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    color: rule.enabled ? Palette.foreground : #808080;
+                                }
+
+                                Text {
+                                    text: rule.detail;
+                                    font-size: 11px;
+                                    color: #808080;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("icons/up.svg");
+                                    tip: "Conferir antes";
+                                    enabled: !root.editing-rule && i > 0;
+                                    clicked => {
+                                        root.shift-rule(i, true);
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("icons/down.svg");
+                                    tip: "Conferir depois";
+                                    enabled: !root.editing-rule && i < root.rules.length - 1;
+                                    clicked => {
+                                        root.shift-rule(i, false);
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("icons/edit.svg");
+                                    tip: "Editar regra";
+                                    enabled: !root.editing-rule;
+                                    clicked => {
+                                        root.edit-rule(i);
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("icons/remove.svg");
+                                    tip: "Excluir regra";
+                                    enabled: !root.editing-rule;
+                                    clicked => {
+                                        root.remove-rule(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.show-rules && root.editing-rule: Rectangle {
+            border-width: 1px;
+            border-color: #88888860;
+            border-radius: 4px;
+
+            VerticalBox {
+                HorizontalBox {
+                    padding: 0px;
+                    Text {
+                        text: "Arquivos:";
+                        vertical-alignment: center;
+                    }
+
+                    ComboBox {
+                        width: 170px;
+                        model: ["Qualquer tipo", "Compactados", "Programas", "Imagens de disco", "Vídeos", "Áudio", "Documentos", "Fotos e imagens", "Outras extensões"];
+                        current-index <=> root.rule-form.kind;
+                    }
+
+                    if root.rule-form.kind == 8: LineEdit {
+                        min-width: 80px;
+                        placeholder-text: "Ex.: srt, torrent";
+                        text <=> root.rule-form.extensions;
+                    }
+
+                    Text {
+                        text: "Site:";
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        min-width: 80px;
+                        placeholder-text: "Qualquer (ou ex.: github.com)";
+                        text <=> root.rule-form.site;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    Text {
+                        text: "Subpasta:";
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        placeholder-text: "Não mudar (ou ex.: Compactados)";
+                        text <=> root.rule-form.folder;
+                    }
+
+                    Text {
+                        text: "Fila:";
+                        vertical-alignment: center;
+                    }
+
+                    ComboBox {
+                        width: 170px;
+                        model: root.rule-queue-choices;
+                        current-index <=> root.rule-form.queue;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Cancelar";
+                        clicked => {
+                            root.editing-rule = false;
+                        }
+                    }
+
+                    Button {
+                        text: "Salvar";
+                        primary: true;
+                        clicked => {
+                            root.save-rule(root.rule-form);
+                        }
+                    }
                 }
             }
         }

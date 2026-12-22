@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use rusc_ipc::{
     DownloadId, DownloadInfo, DownloadStatus, FinishAction, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, ScanState, Schedule, Settings, VideoQuality,
+    QueueId, Rule, ScanState, Schedule, Settings, VideoQuality,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::Path;
@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::segment::Segment;
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE downloads (
@@ -86,6 +86,15 @@ const SCHEMA_V5: &str = "ALTER TABLE downloads ADD COLUMN scan TEXT;";
 /// v6: o que fazer com o PC quando a fila termina ([`FinishAction`]).
 const SCHEMA_V6: &str = "ALTER TABLE queues ADD COLUMN on_finish TEXT NOT NULL DEFAULT 'nothing';";
 
+/// v7: o que as regras automáticas ainda podem mudar no download ([`BY_RULES_DIR`]
+/// e [`BY_RULES_QUEUE`]). As regras em si ficam em `settings`, em JSON.
+const SCHEMA_V7: &str = "ALTER TABLE downloads ADD COLUMN by_rules INTEGER NOT NULL DEFAULT 0;";
+
+/// A pasta não foi escolhida no pedido: a regra decide quando o nome for conhecido.
+pub const BY_RULES_DIR: u8 = 1;
+/// Idem para a fila.
+pub const BY_RULES_QUEUE: u8 = 2;
+
 /// Traz o banco para [`SCHEMA_VERSION`], tudo ou nada.
 ///
 /// O número salvo pode ser menor que o esquema real: até a 0.3.1, uma versão
@@ -116,7 +125,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     if version < 6 && !tx.column_exists(None, "queues", "on_finish")? {
         tx.execute_batch(SCHEMA_V6)?;
     }
-    // Migrações futuras: `if version < 7 && !(já existe) { ... }`
+    if version < 7 && !tx.column_exists(None, "downloads", "by_rules")? {
+        tx.execute_batch(SCHEMA_V7)?;
+    }
+    // Migrações futuras: `if version < 8 && !(já existe) { ... }`
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -155,6 +167,7 @@ pub struct DownloadRow {
     pub position: i64,
     pub video: Option<VideoQuality>,
     pub scan: Option<ScanState>,
+    pub by_rules: u8,
 }
 
 impl DownloadRow {
@@ -202,6 +215,7 @@ pub struct NewDownload {
     pub status: DownloadStatus,
     pub queue_id: QueueId,
     pub video: Option<VideoQuality>,
+    pub by_rules: u8,
 }
 
 /// Resultado da sondagem salvo antes de começar a baixar.
@@ -257,8 +271,9 @@ impl Store {
         let c = self.conn();
         c.execute(
             "INSERT INTO downloads (url, referrer, cookies, user_agent, dir, file_name, status,
-                                    connections, created_at, queue_id, video, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                                    connections, created_at, queue_id, video, by_rules,
+                                    position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                      (SELECT COALESCE(MAX(position), 0) + 1 FROM downloads))",
             params![
                 d.url,
@@ -271,7 +286,8 @@ impl Store {
                 d.connections,
                 now(),
                 d.queue_id,
-                d.video.map(VideoQuality::as_str)
+                d.video.map(VideoQuality::as_str),
+                d.by_rules
             ],
         )?;
         Ok(c.last_insert_rowid())
@@ -280,7 +296,7 @@ impl Store {
     const COLUMNS: &'static str =
         "id, url, referrer, dir, file_name, total_size, downloaded, status,
         connections, resumable, etag, last_modified, error, created_at, cookies, user_agent,
-        queue_id, position, video, scan";
+        queue_id, position, video, scan, by_rules";
 
     fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRow> {
         let status: String = r.get(7)?;
@@ -309,6 +325,7 @@ impl Store {
             scan: r
                 .get::<_, Option<String>>(19)?
                 .and_then(|v| serde_json::from_str(&v).ok()),
+            by_rules: r.get(20)?,
         })
     }
 
@@ -487,12 +504,69 @@ impl Store {
         Ok(moved)
     }
 
-    /// Move o download para o fim de outra fila.
+    /// Move o download para o fim de outra fila, a pedido do usuário: as regras
+    /// não mexem mais na fila dele.
     pub fn set_queue(&self, id: DownloadId, queue_id: QueueId) -> Result<()> {
         self.conn().execute(
-            "UPDATE downloads SET queue_id = ?2,
+            "UPDATE downloads SET queue_id = ?2, by_rules = by_rules & ~?3,
              position = (SELECT MAX(position) + 1 FROM downloads) WHERE id = ?1",
-            params![id, queue_id],
+            params![id, queue_id, BY_RULES_QUEUE],
+        )?;
+        Ok(())
+    }
+
+    /// Aplica a decisão final das regras a um download que está começando:
+    /// grava a pasta e, se a fila for outra, devolve-o para o fim dela.
+    /// `None` = ele não está mais baixando (pausado agora) e nada mudou;
+    /// senão, diz se mudou de fila.
+    pub fn apply_rules(
+        &self,
+        id: DownloadId,
+        dir: &str,
+        queue_id: Option<QueueId>,
+    ) -> Result<Option<bool>> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let updated = tx.execute(
+            "UPDATE downloads SET dir = ?2 WHERE id = ?1 AND status = 'downloading'",
+            params![id, dir],
+        )?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        let moved = tx.execute(
+            "UPDATE downloads SET queue_id = ?2, status = 'queued',
+             position = (SELECT MAX(position) + 1 FROM downloads)
+             WHERE id = ?1 AND queue_id <> ?2 AND by_rules & ?3 <> 0
+             AND EXISTS (SELECT 1 FROM queues WHERE id = ?2)",
+            params![id, queue_id, BY_RULES_QUEUE],
+        )?;
+        tx.execute("UPDATE downloads SET by_rules = 0 WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(Some(moved > 0))
+    }
+
+    /// Regras automáticas. Uma que esta versão não entende é ignorada.
+    pub fn rules(&self) -> Result<Vec<Rule>> {
+        let json: Option<String> = self
+            .conn()
+            .query_row("SELECT value FROM settings WHERE key = 'rules'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let list: Vec<serde_json::Value> = json
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        Ok(list
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect())
+    }
+
+    pub fn set_rules(&self, rules: &[Rule]) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('rules', ?1)",
+            [serde_json::to_string(rules)?],
         )?;
         Ok(())
     }
@@ -846,6 +920,7 @@ mod tests {
                 status: DownloadStatus::Queued,
                 queue_id: MAIN_QUEUE,
                 video: None,
+                by_rules: 0,
             })
             .unwrap()
     }

@@ -2,8 +2,9 @@
 
 use rusc_core::{Engine, Store, http};
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, FinishAction, MAIN_QUEUE, MoveTo,
-    QueueConfig, QueueId, ScanState, Schedule, Settings, SettingsPatch, VideoQuality, days,
+    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, FileKind, FinishAction,
+    MAIN_QUEUE, MoveTo, QueueConfig, QueueId, Rule, ScanState, Schedule, Settings, SettingsPatch,
+    VideoQuality, days,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -1016,4 +1017,125 @@ async fn finish_action_reports_errors() {
     assert_eq!(action, FinishAction::Hibernate);
     assert!(reason.contains("sem permissão"));
     assert_eq!(e.cancel_finish().error, None);
+}
+
+fn rule(kind: FileKind, folder: &str, queue_id: Option<QueueId>) -> Rule {
+    Rule {
+        enabled: true,
+        kind,
+        extensions: Vec::new(),
+        site: String::new(),
+        folder: folder.into(),
+        queue_id,
+    }
+}
+
+fn paused(url: String) -> AddDownload {
+    AddDownload {
+        url,
+        start_paused: true,
+        ..Default::default()
+    }
+}
+
+/// O link não diz o tipo: só depois de o servidor dar o nome ("teste.bin") a
+/// regra escolhe a subpasta e a fila, e o download espera a vez na fila nova.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_decide_after_the_server_names_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = test_data();
+    let base = serve(data.clone(), true).await;
+    let e = engine(&tmp.path().join("t.db"), tmp.path());
+    e.set_clock(Arc::new(|| (0, 12 * 60, 0)));
+    let night = e
+        .add_queue(QueueConfig {
+            name: "Noite".into(),
+            max_concurrent: 1,
+            schedule: Schedule {
+                enabled: true,
+                start: 60,
+                stop: 120,
+                days: days::ALL,
+            },
+            on_finish: FinishAction::Nothing,
+        })
+        .await
+        .unwrap()
+        .id;
+    e.set_rules(vec![
+        rule(FileKind::Archive, "Compactados", None),
+        rule(FileKind::DiskImage, "Imagens/Discos", Some(night)),
+    ])
+    .unwrap();
+
+    let id = add(&e, format!("{base}/baixar?id=1"));
+    assert_eq!(e.get(id).unwrap().queue_id, MAIN_QUEUE);
+    let info = wait_for(&e, id, "a fila da regra", |d| d.queue_id == night).await;
+    assert_eq!(info.status, DownloadStatus::Queued);
+    let dir = tmp.path().join("Imagens").join("Discos");
+    assert_eq!(Path::new(&info.dir), dir);
+
+    e.start_queue_now(night).unwrap();
+    wait_for(&e, id, "concluir", |d| {
+        d.status == DownloadStatus::Completed
+    })
+    .await;
+    assert!(std::fs::read(dir.join("teste.bin")).unwrap() == *data);
+    assert!(!tmp.path().join("teste.bin").exists());
+    e.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_respect_what_was_chosen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = serve(test_data(), true).await;
+    let db = tmp.path().join("t.db");
+    let e = engine(&db, tmp.path());
+    let queue = |name: &str| QueueConfig {
+        name: name.into(),
+        max_concurrent: 1,
+        schedule: Schedule::default(),
+        on_finish: FinishAction::Nothing,
+    };
+    let isos = e.add_queue(queue("ISOs")).await.unwrap().id;
+    let other = e.add_queue(queue("Outra")).await.unwrap().id;
+    e.set_rules(vec![rule(FileKind::DiskImage, "ISOs", Some(isos))])
+        .unwrap();
+
+    // Nome já conhecido (navegador): decide ao adicionar.
+    let mut named = paused(format!("{base}/x"));
+    named.file_name = Some("a.iso".into());
+    let d = e.add(named.clone()).unwrap();
+    assert_eq!(
+        (d.queue_id, Path::new(&d.dir)),
+        (isos, &*tmp.path().join("ISOs"))
+    );
+    // Pasta e fila do pedido valem mais que as da regra.
+    let chosen = tmp.path().join("escolhida").to_string_lossy().into_owned();
+    named.dir = Some(chosen.clone());
+    named.queue_id = Some(other);
+    let d = e.add(named).unwrap();
+    assert_eq!((d.queue_id, d.dir), (other, chosen));
+
+    // Palpite pelo link; mudar a fila à mão antes de começar também vale mais.
+    let d = e.add(paused(format!("{base}/b.iso"))).unwrap();
+    assert_eq!(d.queue_id, isos);
+    e.move_to_queue(d.id, other).await.unwrap();
+    e.resume(d.id).unwrap();
+    let d = wait_for(&e, d.id, "concluir", |d| {
+        d.status == DownloadStatus::Completed
+    })
+    .await;
+    assert_eq!(d.queue_id, other);
+    assert!(tmp.path().join("ISOs").join("teste.bin").exists());
+
+    // Fila excluída: a regra passa a usar a Principal, e isso fica salvo.
+    e.remove_queue(isos).await.unwrap();
+    assert_eq!(e.rules()[0].queue_id, Some(MAIN_QUEUE));
+    assert!(
+        e.set_rules(vec![rule(FileKind::Any, "../x", None)])
+            .is_err()
+    );
+    assert_eq!(Store::open(&db).unwrap().rules().unwrap(), e.rules());
+    e.shutdown().await;
 }

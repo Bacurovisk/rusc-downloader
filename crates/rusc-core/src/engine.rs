@@ -27,8 +27,9 @@ use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
 use rusc_ipc::{
     AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishAction,
-    FinishCountdown, FinishInfo, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, QueueInfo, ScanState,
-    Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo, UpdateCheck, VideoQuality,
+    FinishCountdown, FinishInfo, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, QueueInfo, Rule,
+    ScanState, Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo, UpdateCheck,
+    VideoQuality,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -48,8 +49,11 @@ use crate::fileio;
 use crate::http;
 use crate::mark;
 use crate::ratelimit::RateLimiter;
+use crate::rules;
 use crate::segment::{self, Segment};
-use crate::store::{DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store};
+use crate::store::{
+    BY_RULES_DIR, BY_RULES_QUEUE, DownloadRow, NewDownload, ProbeUpdate, QueueRow, Store,
+};
 use crate::tools::{self, Tool, Tools};
 use crate::update::{self, Updater};
 use crate::video;
@@ -185,6 +189,8 @@ struct Inner {
     /// Uma verificação por vez: o Defender já usa bastante disco e CPU.
     scanning: tokio::sync::Mutex<()>,
     finish: Mutex<FinishState>,
+    /// Regras automáticas, na ordem em que são conferidas.
+    rules: Mutex<Vec<Rule>>,
 }
 
 /// Componentes de vídeo e o que se sabe deles.
@@ -291,6 +297,7 @@ impl Engine {
 
     pub fn new(store: Store, client: Client, defaults: Settings) -> Result<Self> {
         let settings = store.load_settings(defaults)?;
+        let rules = store.rules()?;
         let (events, _) = broadcast::channel(1024);
         Ok(Self {
             inner: Arc::new(Inner {
@@ -320,6 +327,7 @@ impl Engine {
                 defender: Mutex::new(None),
                 scanning: tokio::sync::Mutex::new(()),
                 finish: Mutex::new(FinishState::default()),
+                rules: Mutex::new(rules),
             }),
         })
     }
@@ -508,6 +516,14 @@ impl Engine {
                 }
             }
         }
+        // As regras seguem os downloads: passam a apontar para a Principal.
+        let mut rules = self.rules();
+        if rules.iter().any(|r| r.queue_id == Some(id)) {
+            for r in rules.iter_mut().filter(|r| r.queue_id == Some(id)) {
+                r.queue_id = Some(MAIN_QUEUE);
+            }
+            self.save_rules(rules)?;
+        }
         let _ = self.inner.events.send(Event::QueueRemoved { id });
         for d in moved {
             self.inner.emit_update(d);
@@ -516,6 +532,25 @@ impl Engine {
         self.inner.reschedule.notify_one();
         self.check_schedules().await;
         Ok(())
+    }
+
+    pub fn rules(&self) -> Vec<Rule> {
+        lock(&self.inner.rules).clone()
+    }
+
+    /// Troca as regras automáticas. Os downloads que já estão na lista ficam onde estão.
+    pub fn set_rules(&self, rules: Vec<Rule>) -> Result<Vec<Rule>> {
+        let queues: Vec<QueueId> = self.inner.store.queues()?.iter().map(|q| q.id).collect();
+        self.save_rules(rules::validate(rules, &queues)?)
+    }
+
+    fn save_rules(&self, list: Vec<Rule>) -> Result<Vec<Rule>> {
+        self.inner.store.set_rules(&list)?;
+        *lock(&self.inner.rules) = list.clone();
+        let _ = self.inner.events.send(Event::RulesChanged {
+            rules: list.clone(),
+        });
+        Ok(list)
     }
 
     /// Abre uma fila agendada fora do horário. Vale até o horário dela mudar
@@ -606,10 +641,7 @@ impl Engine {
     pub fn add(&self, req: AddDownload) -> Result<DownloadInfo> {
         let url = validate_url(&req.url)?;
         let settings = self.settings();
-        let dir = req
-            .dir
-            .filter(|d| !d.trim().is_empty())
-            .unwrap_or(settings.download_dir);
+        let chosen_dir = req.dir.filter(|d| !d.trim().is_empty());
         let file_name = req
             .file_name
             .filter(|n| !n.trim().is_empty())
@@ -628,7 +660,38 @@ impl Engine {
         let video = req.video.or_else(|| {
             (file_name.is_empty() && video::is_video_page(&url)).then_some(settings.video_quality)
         });
-        let queue_id = req.queue_id.unwrap_or(MAIN_QUEUE);
+        // As regras só decidem o que o pedido não trouxe. Se o nome ainda vai ser
+        // descoberto, a fila é um palpite pelo link e a decisão final (com a
+        // pasta) fica para quando o servidor responder.
+        let known = !file_name.is_empty() || video.is_some();
+        let rule = {
+            let guess = http::filename_from_url(&url).unwrap_or_default();
+            let name = if known { &file_name } else { &guess };
+            rules::find(
+                &lock(&self.inner.rules),
+                url.as_str(),
+                req.referrer.as_deref(),
+                name,
+                video,
+            )
+            .cloned()
+        };
+        let mut by_rules = 0;
+        let dir = match (chosen_dir, &rule) {
+            (Some(d), _) => d,
+            (None, Some(r)) if known => rules::join(&settings.download_dir, &r.folder),
+            (None, _) => {
+                by_rules |= BY_RULES_DIR;
+                settings.download_dir
+            }
+        };
+        let queue_id = req.queue_id.unwrap_or_else(|| {
+            by_rules |= BY_RULES_QUEUE;
+            rule.and_then(|r| r.queue_id).unwrap_or(MAIN_QUEUE)
+        });
+        if known {
+            by_rules = 0;
+        }
         self.inner.queue_row(queue_id)?;
         let id = self.inner.store.insert(&NewDownload {
             url: url.to_string(),
@@ -641,6 +704,7 @@ impl Engine {
             status,
             queue_id,
             video,
+            by_rules,
         })?;
         let info = self.get(id)?;
         let _ = self.inner.events.send(Event::DownloadAdded {
@@ -1244,6 +1308,23 @@ async fn remove_if_exists(p: &Path) {
 impl Inner {
     fn row(&self, id: DownloadId) -> Result<DownloadRow> {
         self.store.get(id)?.ok_or_else(|| not_found(id))
+    }
+
+    /// Decisão final das regras para um download que está começando, com o nome
+    /// que o servidor deu. Resultado como em [`Store::apply_rules`].
+    fn apply_rules(&self, row: &DownloadRow, name: &str) -> Result<Option<bool>> {
+        let rule = {
+            let rules = lock(&self.rules);
+            rules::find(&rules, &row.url, row.referrer.as_deref(), name, None).cloned()
+        };
+        let folder = rule.as_ref().map_or("", |r| r.folder.as_str());
+        let dir = if row.by_rules & BY_RULES_DIR != 0 {
+            rules::join(&row.dir, folder)
+        } else {
+            row.dir.clone()
+        };
+        self.store
+            .apply_rules(row.id, &dir, rule.and_then(|r| r.queue_id))
     }
 
     fn decorate(&self, row: &DownloadRow) -> DownloadInfo {
@@ -1867,10 +1948,7 @@ async fn download(
     live: &Arc<Live>,
 ) -> Result<bool> {
     let mut row = inner.row(id)?;
-    let dir = PathBuf::from(&row.dir);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .with_context(|| format!("não foi possível criar a pasta {}", dir.display()))?;
+    let mut dir = create_dir(&row.dir).await?;
     if let Some(quality) = row.video {
         return download_video(inner, &row, quality, cancel, live).await;
     }
@@ -1888,6 +1966,17 @@ async fn download(
         let probe = probe?;
         let total = probe.total_size.filter(|&t| t > 0);
         let resumable = probe.ranges && total.is_some();
+        if row.by_rules != 0 {
+            // Agora o nome é o definitivo: as regras decidem a pasta e a fila.
+            let name = probe.file_name.as_deref().unwrap_or_default();
+            match inner.apply_rules(&row, name)? {
+                Some(false) => {}
+                // Mudou de fila (espera a vez lá) ou foi pausado agora.
+                Some(true) | None => return Ok(false),
+            }
+            row = inner.row(id)?;
+            dir = create_dir(&row.dir).await?;
+        }
         {
             // Escolher o nome e gravá-lo no banco sem ninguém no meio.
             let _naming = lock(&inner.naming);
@@ -2157,6 +2246,14 @@ async fn download_video(
     .await?;
     mark_file(row, target).await?;
     Ok(true)
+}
+
+async fn create_dir(dir: &str) -> Result<PathBuf> {
+    let dir = PathBuf::from(dir);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("não foi possível criar a pasta {}", dir.display()))?;
+    Ok(dir)
 }
 
 fn part_of(row: &DownloadRow) -> PathBuf {
