@@ -14,7 +14,7 @@
 // downloads.onCreated, com o download já em andamento: ele só é cancelado
 // depois que o Rusc aceita, então a falha continua sem prejuízo.
 
-import { DEFAULTS, baseName, cookieHeader, knownSize, shouldCapture } from "./rules.js";
+import { DEFAULTS, baseName, cookieHeader, isVideoPage, knownSize, shouldCapture } from "./rules.js";
 
 const HOST = "rusc.downloader";
 /** Tempo máximo esperando o Rusc (inclui iniciar o núcleo, se fechado). */
@@ -84,6 +84,7 @@ function flashBadge(text, color) {
 }
 
 async function refreshBadge() {
+  chrome.action.setTitle({ title: "Rusc Downloader" });
   const { enabled } = await getSettings();
   chrome.action.setBadgeBackgroundColor({ color: "#777" });
   chrome.action.setBadgeText({ text: enabled ? "" : "OFF" });
@@ -241,6 +242,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!/^https?:/i.test(url)) {
     // blob:, data: etc. só existem dentro do navegador.
     chrome.downloads.download({ url });
+    return;
+  }
+  if (isVideoPage(url)) {
+    chrome.action.setTitle({ title: "Rusc Downloader: a extensão não envia páginas de vídeo" });
+    flashBadge("!", "#C62828");
     return;
   }
   try {

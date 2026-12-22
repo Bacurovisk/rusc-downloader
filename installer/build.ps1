@@ -6,6 +6,7 @@ Gera em dist\ tudo o que vai para um lançamento:
   SHA256SUMS                               hashes dos arquivos acima
   winget\                                  manifestos para enviar ao winget
   firefox\                                 extensão para enviar à loja da Mozilla
+  chrome\                                  extensão para enviar à Chrome Web Store
 
 Uso: .\installer\build.ps1
 Precisa do Rust, das Build Tools do Visual Studio e do Inno Setup 6
@@ -117,6 +118,19 @@ New-Zip $zipPath $stage
 $firefox = Join-Path $dist 'firefox'
 New-Item $firefox -ItemType Directory | Out-Null
 New-Zip (Join-Path $firefox "rusc-downloader-$version-firefox.zip") (Join-Path $stage 'extension')
+
+# O da Chrome Web Store vai sem o campo "key": é a loja que define o ID.
+$chrome = Join-Path $dist 'chrome'
+$chromeExt = Join-Path $chrome 'extension'
+New-Item $chrome -ItemType Directory | Out-Null
+Copy-Item (Join-Path $stage 'extension') $chromeExt -Recurse
+$manifest = Join-Path $chromeExt 'manifest.json'
+$text = [IO.File]::ReadAllText($manifest)
+$noKey = $text -replace '(?m)^\s*"key": "[^"]+",\r?\n', ''
+if ($noKey -eq $text) { throw 'Campo "key" não encontrado no extension/manifest.json' }
+Write-Text $manifest $noKey
+New-Zip (Join-Path $chrome "rusc-downloader-$version-chrome.zip") $chromeExt
+Remove-Item $chromeExt -Recurse
 
 # --- Instalador ---
 $iscc = @(

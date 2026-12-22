@@ -16,6 +16,10 @@ pub const HOST_NAME: &str = "rusc.downloader";
 /// porque o `manifest.json` dela traz a chave pública (campo `key`).
 pub const EXTENSION_ID: &str = "fpdmlbnfgnmbndknmipdohabmeohhjgo";
 
+/// ID que a Chrome Web Store deu à extensão. Também vale no Edge e no Brave,
+/// que instalam dessa loja.
+pub const STORE_ID: &str = "nolnkpgjmjgjnlchkjglelpeffgcedak";
+
 /// ID da extensão no Firefox (`browser_specific_settings` do `manifest.json`).
 pub const FIREFOX_ID: &str = "rusc-downloader@bacurovisk.github.io";
 
@@ -89,7 +93,7 @@ pub fn manifest_path(family: Family) -> Result<PathBuf> {
 /// Grava os manifestos e as chaves do registro.
 pub fn install(extra_ids: &[String]) -> Result<()> {
     let exe = std::env::current_exe().context("caminho do rusc-host não encontrado")?;
-    let mut ids = vec![EXTENSION_ID.to_owned()];
+    let mut ids = vec![STORE_ID.to_owned(), EXTENSION_ID.to_owned()];
     for id in extra_ids {
         anyhow::ensure!(
             is_valid_extension_id(id),
@@ -237,6 +241,7 @@ mod tests {
     #[test]
     fn extension_id_validation() {
         assert!(is_valid_extension_id(EXTENSION_ID));
+        assert!(is_valid_extension_id(STORE_ID));
         assert!(!is_valid_extension_id("abc"));
         assert!(!is_valid_extension_id(&"z".repeat(32)));
     }
