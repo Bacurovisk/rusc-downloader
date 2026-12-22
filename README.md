@@ -55,6 +55,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Estado à prova de crash (SQLite em modo WAL) | ✅ |
 | Várias filas, cada uma com seu limite de downloads simultâneos (e um limite total opcional); mover entre filas e reordenar | ✅ |
 | Agendador por fila (horário de início e fim, dias da semana, "Iniciar agora") | ✅ |
+| Ação ao terminar uma fila: suspender, hibernar ou desligar o PC, com 1 minuto para cancelar | ✅ |
 | Limite global de velocidade | ✅ |
 | "Atualizar link" para retomar links expirados | ✅ |
 | Mark-of-the-Web nos arquivos baixados, pela API oficial do Windows (`IAttachmentExecute`) | ✅ |
@@ -71,7 +72,6 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 
 - Extensão para Firefox (a de Chrome/Edge/Brave já existe) e publicação nas lojas
 - Vídeos: listas de reprodução inteiras e sites que exigem login
-- Ação ao terminar uma fila (desligar ou suspender o PC)
 - Plugins isolados (Lua/WASM)
 - Assinatura digital do Windows no instalador (para o SmartScreen)
 
@@ -135,13 +135,35 @@ só conexão TCP, anulando o ganho do multi-conexão.
 - O núcleo dorme até o próximo início ou fim de horário e acorda exatamente nele (sem
   ficar verificando de tempos em tempos); editar uma fila recalcula na hora. Por segurança
   (mudança do relógio, PC voltando da suspensão) ele confere de novo no máximo a cada 5 minutos. Filas, ordem e horários ficam no SQLite
-  (schema v5; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
+  (schema v6; bancos antigos são migrados sozinhos e tudo vai para a Principal, com o limite que
   já estava configurado).
 - **Limite total** (opcional): máximo de downloads ao mesmo tempo somando todas as filas
   (`max_total` nas configurações; `0` = sem limite, o padrão). Vale junto com o limite de cada
   fila; quando ele aperta, entra primeiro quem foi adicionado antes (ou teve a vez adiantada). Baixar o limite não
   interrompe quem já está baixando, só segura os próximos.
 - `max_concurrent` das configurações continua existindo e é o limite da fila Principal.
+
+### Ação ao terminar uma fila
+
+Cada fila pode **suspender**, **hibernar** ou **desligar** o PC quando os downloads dela acabam. Vem
+desligado; escolha em **Editar fila** → **Ao terminar a fila**. A escolha fica salva e vale toda vez que a
+fila terminar; o rodapé da janela lembra quais filas têm uma ação.
+
+- **Antes de agir há um aviso de 1 minuto.** A janela abre sozinha, fica por cima dos outros programas e
+  mostra a contagem com o botão **Cancelar**. Fechar a janela também cancela, e um download novo que
+  comece nesse minuto interrompe a contagem até ele acabar.
+- **A fila terminou** quando concluiu algum download e não tem mais nada baixando nem esperando. Os que
+  falharam não seguram a ação, mas uma fila em que tudo falhou não age. Se o horário da fila acabar com
+  downloads esperando, ela ainda não terminou.
+- O Rusc espera também o que as **outras filas** estiverem baixando e as verificações com o Defender. Se
+  duas filas terminam juntas, vale a ação mais forte (desligar, depois hibernar, depois suspender).
+- Pausar ou remover um download que estava baixando ou esperando não dispara a ação: há alguém usando o PC.
+- **Nada é fechado à força.** Se um programa tiver trabalho não salvo, o Windows mostra "Este aplicativo
+  está impedindo o desligamento" e espera por você.
+- Hibernar exige a hibernação ativada no Windows (`powercfg /hibernate on`). Se a ação falhar, a janela
+  mostra o motivo.
+- Em PCs com o modo de espera moderno (S0, comum em notebooks), suspender é desligar a tela: o próprio
+  Windows entra em espera em seguida.
 
 ### Protocolo IPC
 
@@ -169,9 +191,12 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
-`remove_queue`, `start_queue_now`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
+`remove_queue`, `start_queue_now`, `get_finish`, `cancel_finish`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
 `update_tools`, `get_app_update`, `check_app_update`, `install_app_update`, `show_window`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
+`on_finish` em `add_queue`/`update_queue` é a ação ao terminar (`nothing`, `sleep`, `hibernate` ou
+`shutdown`; sem ele, `nothing`). `finish_changed` traz a contagem regressiva, a cada segundo, ou o erro da
+última ação; `cancel_finish` cancela a contagem.
 `tools_changed` traz a situação dos componentes de vídeo (o que falta, versões novas,
 instalação em andamento, erro).
 `app_update_changed` traz o mesmo sobre o próprio Rusc: versão em uso, versão nova, se esta cópia se
@@ -459,7 +484,8 @@ Filas na janela:
   (limite, horário e se está aguardando o horário).
 - **Nova fila** (`+`) e **Editar fila** (lápis, com uma fila selecionada) abrem um painel com nome, quantos downloads ao mesmo tempo,
   "Só baixar no horário" (início e fim digitados em qualquer minuto: `01:30`, `1:30`, `1h30`
-  ou `0130`) e os dias da semana.
+  ou `0130`), os dias da semana e o que fazer com o PC
+  [ao terminar a fila](#ação-ao-terminar-uma-fila).
   No mesmo painel fica **Excluir fila** (os downloads dela vão para a Principal).
 - **Iniciar agora** aparece quando a fila selecionada está aguardando o horário.
 - Clique com o **botão direito** num download que está esperando para mudar a vez dele: **Baixar
@@ -554,6 +580,15 @@ do `manifest.json`; é ele que o host autoriza). Para autorizar outro ID (ex.: d
 
 Depuração: em `chrome://extensions` (ou `edge://extensions`), clique em **service worker** na
 extensão para ver o console. Testes das regras: `node --test extension/test/rules.test.mjs`.
+
+## Contribuir
+
+Problemas e sugestões vão em [issues](https://github.com/Bacurovisk/rusc-downloader/issues/new/choose).
+Para enviar código, leia antes o [guia de contribuição](CONTRIBUTING.md) e o
+[Código de Conduta](CODE_OF_CONDUCT.md). O que já existe e o que falta em acessibilidade está em
+[ACCESSIBILITY.md](ACCESSIBILITY.md).
+
+Falhas de segurança **não** devem ser abertas como issue: siga a [política de segurança](SECURITY.md).
 
 ## Licença
 

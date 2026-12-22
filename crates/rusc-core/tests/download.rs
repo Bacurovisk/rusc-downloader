@@ -2,8 +2,8 @@
 
 use rusc_core::{Engine, Store, http};
 use rusc_ipc::{
-    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo, QueueConfig,
-    QueueId, ScanState, Schedule, Settings, SettingsPatch, VideoQuality, days,
+    AddDownload, DownloadId, DownloadInfo, DownloadStatus, Event, FinishAction, MAIN_QUEUE, MoveTo,
+    QueueConfig, QueueId, ScanState, Schedule, Settings, SettingsPatch, VideoQuality, days,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -422,6 +422,7 @@ async fn each_queue_has_its_own_limit() {
             name: "Outra".into(),
             max_concurrent: 2,
             schedule: Schedule::default(),
+            on_finish: FinishAction::Nothing,
         })
         .await
         .unwrap();
@@ -444,6 +445,7 @@ async fn each_queue_has_its_own_limit() {
             name: " outra ".into(),
             max_concurrent: 1,
             schedule: Schedule::default(),
+            on_finish: FinishAction::Nothing,
         })
         .await
         .is_err(),
@@ -513,6 +515,7 @@ async fn scheduled_queue_waits_for_its_window() {
                 stop: 7 * 60,
                 days: days::ALL,
             },
+            on_finish: FinishAction::Nothing,
         })
         .await
         .unwrap();
@@ -565,6 +568,7 @@ async fn scheduled_queue_waits_for_its_window() {
                 stop: 8 * 60,
                 days: days::MONDAY,
             },
+            on_finish: FinishAction::Nothing,
         },
     )
     .await
@@ -603,6 +607,7 @@ async fn scheduler_sleeps_until_next_boundary() {
             stop: 7 * 60,
             days: days::ALL,
         },
+        on_finish: FinishAction::Nothing,
     })
     .await
     .unwrap();
@@ -637,6 +642,7 @@ async fn scheduler_wakes_on_the_boundary() {
                 stop: 2 * 60,
                 days: days::ALL,
             },
+            on_finish: FinishAction::Nothing,
         })
         .await
         .unwrap();
@@ -676,6 +682,7 @@ async fn total_limit_across_queues() {
             name: "Outra".into(),
             max_concurrent: 3,
             schedule: Schedule::default(),
+            on_finish: FinishAction::Nothing,
         })
         .await
         .unwrap();
@@ -848,4 +855,165 @@ async fn interrupted_scan_restarts() {
     e.set_defender(fake_defender());
     e.start().unwrap();
     wait_for(&e, id, "limpo", |d| d.scan == Some(ScanState::Clean)).await;
+}
+
+type Actions = Arc<std::sync::Mutex<Vec<FinishAction>>>;
+
+/// Troca a ação real por um registro do que seria feito.
+fn record_power(e: &Engine, seconds: u32) -> Actions {
+    let done = Actions::default();
+    let log = done.clone();
+    e.set_finish_countdown(seconds);
+    e.set_power(move |a| {
+        log.lock().unwrap().push(a);
+        Ok(())
+    });
+    done
+}
+
+async fn on_finish(e: &Engine, id: QueueId, action: FinishAction) {
+    let q = e.queue(id).unwrap();
+    let config = QueueConfig {
+        name: q.name,
+        max_concurrent: q.max_concurrent,
+        schedule: q.schedule,
+        on_finish: action,
+    };
+    e.update_queue(id, config).await.unwrap();
+}
+
+async fn until(what: &str, pred: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if pred() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("tempo esgotado esperando {what}");
+}
+
+fn counting(e: &Engine) -> bool {
+    e.finish_info().countdown.is_some()
+}
+
+#[tokio::test]
+async fn finish_action_waits_for_every_queue() {
+    let base = serve(test_data(), true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(&dir.path().join("r.db"), dir.path());
+    let done = record_power(&e, 1);
+    on_finish(&e, MAIN_QUEUE, FinishAction::Shutdown).await;
+    assert!(!counting(&e), "fila que não baixou nada não terminou");
+
+    // Outra fila, sem ação, ainda está baixando devagar.
+    let other = QueueConfig {
+        name: "Outra".into(),
+        max_concurrent: 1,
+        schedule: Schedule::default(),
+        on_finish: FinishAction::Nothing,
+    };
+    let other = e.add_queue(other).await.unwrap().id;
+    let quick = add(&e, format!("{base}/a"));
+    wait_for(&e, quick, "concluir", |d| {
+        d.status == DownloadStatus::Completed
+    })
+    .await;
+    until("contagem", || counting(&e)).await;
+    slow(&e, 3);
+    let long = add_to(&e, format!("{base}/b"), other);
+    assert!(!counting(&e), "um download novo interrompe a contagem");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(status(&e, long), DownloadStatus::Downloading);
+    assert!(done.lock().unwrap().is_empty(), "esperou a outra fila");
+
+    e.set_settings(SettingsPatch {
+        speed_limit: Some(0),
+        ..Default::default()
+    })
+    .unwrap();
+    until("ação", || !done.lock().unwrap().is_empty()).await;
+    assert_eq!(*done.lock().unwrap(), [FinishAction::Shutdown]);
+    assert_eq!(status(&e, long), DownloadStatus::Completed);
+    assert!(!counting(&e));
+    // Uma vez só: fila parada não desliga de novo.
+    e.check_schedules().await;
+    assert!(!counting(&e));
+}
+
+#[tokio::test]
+async fn finish_action_can_be_cancelled() {
+    let base = serve(test_data(), true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(&dir.path().join("r.db"), dir.path());
+    let done = record_power(&e, 60);
+    on_finish(&e, MAIN_QUEUE, FinishAction::Sleep).await;
+
+    add(&e, format!("{base}/a"));
+    until("contagem", || counting(&e)).await;
+    let c = e.finish_info().countdown.unwrap();
+    assert_eq!((c.queue_id, c.action), (MAIN_QUEUE, FinishAction::Sleep));
+    until("segundos passarem", || {
+        e.finish_info().countdown.is_some_and(|c| c.seconds < 60)
+    })
+    .await;
+    assert_eq!(e.cancel_finish().countdown, None);
+    e.check_schedules().await;
+    assert!(!counting(&e), "cancelada não volta sozinha");
+
+    // Vale de novo no próximo download; mudar para "nada" também cancela.
+    add(&e, format!("{base}/b"));
+    until("segunda contagem", || counting(&e)).await;
+    on_finish(&e, MAIN_QUEUE, FinishAction::Hibernate).await;
+    let c = e.finish_info().countdown.unwrap();
+    assert_eq!(c.action, FinishAction::Hibernate);
+    on_finish(&e, MAIN_QUEUE, FinishAction::Nothing).await;
+    assert!(!counting(&e));
+    assert!(done.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn finish_action_ignores_failures_and_pauses() {
+    let base = serve(test_data(), true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(&dir.path().join("r.db"), dir.path());
+    record_power(&e, 60);
+    on_finish(&e, MAIN_QUEUE, FinishAction::Shutdown).await;
+
+    // Só falhas: nada foi baixado.
+    let bad = add(&e, format!("{base}/missing"));
+    wait_for(&e, bad, "falhar", |d| d.status == DownloadStatus::Failed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!counting(&e));
+
+    // Um conclui, entra outro e o usuário o pausa: ele está no PC.
+    add(&e, format!("{base}/a"));
+    until("contagem", || counting(&e)).await;
+    slow(&e, 1);
+    let second = add(&e, format!("{base}/b"));
+    assert!(!counting(&e));
+    e.pause(second).await.unwrap();
+    assert!(!counting(&e));
+    e.set_settings(SettingsPatch {
+        speed_limit: Some(0),
+        ..Default::default()
+    })
+    .unwrap();
+    e.resume(second).unwrap();
+    until("segunda contagem", || counting(&e)).await;
+}
+
+#[tokio::test]
+async fn finish_action_reports_errors() {
+    let base = serve(test_data(), true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(&dir.path().join("r.db"), dir.path());
+    e.set_finish_countdown(1);
+    e.set_power(|_| anyhow::bail!("sem permissão"));
+    on_finish(&e, MAIN_QUEUE, FinishAction::Hibernate).await;
+    add(&e, format!("{base}/a"));
+    until("erro", || e.finish_info().error.is_some()).await;
+    let (action, reason) = e.finish_info().error.unwrap();
+    assert_eq!(action, FinishAction::Hibernate);
+    assert!(reason.contains("sem permissão"));
+    assert_eq!(e.cancel_finish().error, None);
 }

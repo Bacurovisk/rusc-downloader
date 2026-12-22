@@ -182,6 +182,8 @@ async fn dispatch(
                 ResponseData::Ok
             }
             Request::StartQueueNow { id } => ResponseData::Queue(engine.start_queue_now(id)?),
+            Request::GetFinish => ResponseData::Finish(engine.finish_info()),
+            Request::CancelFinish => ResponseData::Finish(engine.cancel_finish()),
             Request::MoveToQueue { id, queue_id } => {
                 ResponseData::Download(engine.move_to_queue(id, queue_id).await?)
             }

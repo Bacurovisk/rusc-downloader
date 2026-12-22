@@ -1,10 +1,10 @@
 //! Lista de downloads e filas como a janela mostra: filtro por fila, mais novos
 //! no topo, vez de cada um na fila, resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
 
-use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, to_item, video};
+use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, finish, to_item, video};
 use rusc_ipc::{
-    DownloadId, DownloadInfo, DownloadStatus, MINUTES_PER_DAY, QueueConfig, QueueId, QueueInfo,
-    Schedule, ToolUpdate, ToolsInfo, days,
+    DownloadId, DownloadInfo, DownloadStatus, FinishAction, MINUTES_PER_DAY, QueueConfig, QueueId,
+    QueueInfo, Schedule, ToolUpdate, ToolsInfo, days,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -255,13 +255,7 @@ impl View {
             .map_or(0, |i| i + 1);
         w.set_queue_index(i32::try_from(index).unwrap_or(0));
         let q = self.selected_queue();
-        w.set_queue_summary(
-            q.map_or_else(
-                || "Botão direito num download: ordem, fila e verificação".to_owned(),
-                summary,
-            )
-            .into(),
-        );
+        w.set_queue_summary(q.map_or_else(|| all_summary(&self.queues), summary).into());
         w.set_can_start_queue_now(q.is_some_and(|q| !q.open));
     }
 
@@ -333,9 +327,27 @@ pub fn days_text(bits: u8) -> String {
     }
 }
 
+/// Rodapé em "Todas as filas": lembra das filas que mexem no PC ao terminar.
+fn all_summary(queues: &[QueueInfo]) -> String {
+    let actions: Vec<String> = queues
+        .iter()
+        .filter(|q| q.on_finish != FinishAction::Nothing)
+        .map(|q| format!("{}: {} ao terminar", q.name, finish::verb(q.on_finish)))
+        .collect();
+    if actions.is_empty() {
+        "Botão direito num download: ordem, fila e verificação".to_owned()
+    } else {
+        actions.join(" · ")
+    }
+}
+
 /// Resumo da fila: "Até 2 por vez · seg a sex, 01:00–07:00 · aguardando o horário".
+/// Com ação ao terminar, ela vem no começo: é o que não pode ser cortado.
 pub fn summary(q: &QueueInfo) -> String {
-    let limit = format!("Até {} por vez", q.max_concurrent);
+    let mut limit = format!("Até {} por vez", q.max_concurrent);
+    if q.on_finish != FinishAction::Nothing {
+        limit = format!("Ao terminar: {} · {limit}", finish::verb(q.on_finish));
+    }
     let s = q.schedule;
     if !s.enabled {
         return format!("{limit} · sem horário");
@@ -373,7 +385,8 @@ pub fn parse_time(text: &str) -> Option<u16> {
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
-fn form_from(id: QueueId, name: &str, max: u32, s: Schedule) -> QueueForm {
+fn form_from(id: QueueId, name: &str, max: u32, s: Schedule, on_finish: FinishAction) -> QueueForm {
+    let on_finish = FinishAction::ALL.iter().position(|a| *a == on_finish);
     let days: Vec<bool> = (0..7).map(|i| s.days & (1 << i) != 0).collect();
     QueueForm {
         id: i32::try_from(id).unwrap_or(0),
@@ -383,16 +396,17 @@ fn form_from(id: QueueId, name: &str, max: u32, s: Schedule) -> QueueForm {
         start: hhmm(s.start.min(MINUTES_PER_DAY - 1)).into(),
         stop: hhmm(s.stop.min(MINUTES_PER_DAY - 1)).into(),
         days: ModelRc::new(VecModel::from(days)),
+        on_finish: on_finish.and_then(|i| i32::try_from(i).ok()).unwrap_or(0),
     }
 }
 
 /// Painel vazio para "Nova fila" (horário sugerido: madrugada, todos os dias).
 pub fn new_form() -> QueueForm {
-    form_from(0, "", 2, Schedule::default())
+    form_from(0, "", 2, Schedule::default(), FinishAction::Nothing)
 }
 
 pub fn form_of(q: &QueueInfo) -> QueueForm {
-    form_from(q.id, &q.name, q.max_concurrent, q.schedule)
+    form_from(q.id, &q.name, q.max_concurrent, q.schedule, q.on_finish)
 }
 
 /// Valida o painel. O núcleo valida de novo; aqui é para o painel não fechar
@@ -439,6 +453,10 @@ pub fn config_of(f: &QueueForm, queues: &[QueueInfo]) -> Result<QueueConfig, Str
             stop,
             days,
         },
+        on_finish: usize::try_from(f.on_finish)
+            .ok()
+            .and_then(|i| FinishAction::ALL.get(i).copied())
+            .unwrap_or_default(),
     })
 }
 
@@ -459,6 +477,7 @@ mod tests {
             },
             open: false,
             forced: false,
+            on_finish: FinishAction::Nothing,
         }
     }
 
@@ -479,6 +498,13 @@ mod tests {
         let mut free = q.clone();
         free.schedule.enabled = false;
         assert_eq!(summary(&free), "Até 2 por vez · sem horário");
+        assert!(all_summary(&[q.clone(), free.clone()]).starts_with("Botão direito"));
+        free.on_finish = FinishAction::Shutdown;
+        assert_eq!(
+            summary(&free),
+            "Ao terminar: desligar o PC · Até 2 por vez · sem horário"
+        );
+        assert_eq!(all_summary(&[q, free]), "Noite: desligar o PC ao terminar");
         assert_eq!(parse_time("01:30"), Some(90));
         assert_eq!(parse_time(" 1:07 "), Some(67));
         assert_eq!(parse_time("1h30"), Some(90));
@@ -570,11 +596,13 @@ mod tests {
 
     #[test]
     fn form_roundtrip_and_validation() {
-        let qs = vec![queue(1, "Principal"), queue(2, "Noite")];
+        let mut qs = vec![queue(1, "Principal"), queue(2, "Noite")];
+        qs[1].on_finish = FinishAction::Hibernate;
         let f = form_of(&qs[1]);
         let c = config_of(&f, &qs).unwrap();
         assert_eq!(c.name, "Noite");
         assert_eq!(c.schedule, qs[1].schedule);
+        assert_eq!(c.on_finish, FinishAction::Hibernate);
 
         let mut dup = new_form();
         dup.name = " noite ".into();

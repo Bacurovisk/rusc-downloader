@@ -1,0 +1,84 @@
+name: Relatar um problema
+description: Algo não funciona como deveria
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por avisar! Antes, veja se o problema continua na [versão mais recente](https://github.com/Bacurovisk/rusc-downloader/releases/latest) e se já existe uma [issue](https://github.com/Bacurovisk/rusc-downloader/issues) sobre ele.
+
+        Falha de segurança? Não relate aqui, porque esta página é pública: use o [formulário privado](https://github.com/Bacurovisk/rusc-downloader/security/advisories/new).
+  - type: textarea
+    id: problema
+    attributes:
+      label: O que aconteceu?
+      description: Diga também o que você esperava que acontecesse. Capturas de tela ajudam.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Como reproduzir
+      placeholder: |
+        1. Abrir...
+        2. Clicar em...
+        3. Aparece...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Onde acontece
+      options:
+        - Downloads (velocidade, pausa, retomada, falhas)
+        - Janela ou ícone na bandeja
+        - Filas e agendador
+        - Extensão do navegador
+        - Vídeos
+        - Área de transferência
+        - Instalação ou atualização
+        - Acessibilidade
+        - Outro
+    validations:
+      required: true
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do Rusc
+      description: Aparece nas configurações do Rusc (botão à direita de Adicionar).
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: instalacao
+    attributes:
+      label: Como instalou
+      options:
+        - Instalador
+        - winget
+        - Scoop
+        - Portátil (zip)
+        - Compilei o código
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Versão do Windows
+      description: Aperte Win + R e digite winver.
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: input
+    id: extra
+    attributes:
+      label: Navegador, antivírus ou tecnologia assistiva
+      description: Se tiver relação com o problema.
+      placeholder: Chrome, Kaspersky, NVDA...
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Fica em `%LOCALAPPDATA%\Rusc Downloader\rusc-core.log`. Cole só o trecho da hora do problema e apague links ou nomes de arquivo que não queira mostrar. Nunca envie o `rusc.db`: ele pode conter cookies.
+      render: text

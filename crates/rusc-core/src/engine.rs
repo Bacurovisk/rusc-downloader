@@ -16,6 +16,9 @@
 //! 6. Se o usuário quiser, o arquivo pronto é verificado com o Microsoft
 //!    Defender (ver [`crate::defender`]), um de cada vez.
 //!
+//! Quando uma fila termina, ela pode suspender, hibernar ou desligar o PC,
+//! depois de uma contagem regressiva que dá para cancelar (ver [`FinishState`]).
+//!
 //! Vídeos (yt-dlp) seguem a mesma fila, mas quem transfere é o processo externo
 //! (ver [`crate::video`]); só começam quando os componentes existem.
 
@@ -23,11 +26,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
 use rusc_ipc::{
-    AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, MAIN_QUEUE, MoveTo,
-    QueueConfig, QueueId, QueueInfo, ScanState, Settings, SettingsPatch, ToolProgress, ToolUpdate,
-    ToolsInfo, UpdateCheck, VideoQuality,
+    AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishAction,
+    FinishCountdown, FinishInfo, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, QueueInfo, ScanState,
+    Settings, SettingsPatch, ToolProgress, ToolUpdate, ToolsInfo, UpdateCheck, VideoQuality,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,6 +78,8 @@ const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(10);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Sem internet ou sem componentes: tenta de novo em uma hora.
 const UPDATE_RETRY: Duration = Duration::from_secs(60 * 60);
+/// Contagem regressiva antes de suspender, hibernar ou desligar o PC.
+const FINISH_COUNTDOWN: u32 = 60;
 /// Limite de downloads simultâneos por fila.
 pub const MAX_PER_QUEUE: u32 = 20;
 /// Maior valor aceito para o limite total (todas as filas).
@@ -95,6 +100,43 @@ fn local_clock() -> (u8, u16, u8) {
         (now.hour() * 60 + now.minute()) as u16,
         now.second().min(59) as u8,
     )
+}
+
+/// Executa a ação no PC (na prática, [`crate::power::run`]).
+type Power = Arc<dyn Fn(FinishAction) -> Result<()> + Send + Sync>;
+
+/// Ação ao terminar uma fila.
+///
+/// Uma fila terminou quando concluiu algum download e não tem mais nada
+/// esperando nem baixando. A ação só começa quando as outras filas também não
+/// têm nada em andamento, para não interromper ninguém.
+#[derive(Default)]
+struct FinishState {
+    /// `None` = nunca age (testes).
+    power: Option<Power>,
+    /// Contagem mais curta (testes).
+    seconds: Option<u32>,
+    /// Filas que concluíram algum download desde a última ação (ou desde que
+    /// alguém a cancelou).
+    worked: HashSet<QueueId>,
+    countdown: Option<FinishCountdown>,
+    /// Encerra a tarefa da contagem atual.
+    timer: CancellationToken,
+    error: Option<(FinishAction, String)>,
+}
+
+impl FinishState {
+    fn info(&self) -> FinishInfo {
+        FinishInfo {
+            countdown: self.countdown.clone(),
+            error: self.error.clone(),
+        }
+    }
+
+    fn stop_countdown(&mut self) -> bool {
+        self.timer.cancel();
+        self.countdown.take().is_some()
+    }
 }
 
 /// Estado do horário de uma fila, guardado entre as verificações.
@@ -142,6 +184,7 @@ struct Inner {
     defender: Mutex<Option<PathBuf>>,
     /// Uma verificação por vez: o Defender já usa bastante disco e CPU.
     scanning: tokio::sync::Mutex<()>,
+    finish: Mutex<FinishState>,
 }
 
 /// Componentes de vídeo e o que se sabe deles.
@@ -276,6 +319,7 @@ impl Engine {
                 app_update: Mutex::new(AppUpdateState::default()),
                 defender: Mutex::new(None),
                 scanning: tokio::sync::Mutex::new(()),
+                finish: Mutex::new(FinishState::default()),
             }),
         })
     }
@@ -319,6 +363,37 @@ impl Engine {
     #[doc(hidden)]
     pub fn set_defender(&self, exe: PathBuf) {
         *lock(&self.inner.defender) = Some(exe);
+    }
+
+    /// Liga a ação ao terminar uma fila (antes de [`Engine::start`]).
+    pub fn set_power(&self, run: impl Fn(FinishAction) -> Result<()> + Send + Sync + 'static) {
+        lock(&self.inner.finish).power = Some(Arc::new(run));
+    }
+
+    /// Troca a duração da contagem regressiva (para testes).
+    #[doc(hidden)]
+    pub fn set_finish_countdown(&self, seconds: u32) {
+        lock(&self.inner.finish).seconds = Some(seconds);
+    }
+
+    pub fn finish_info(&self) -> FinishInfo {
+        lock(&self.inner.finish).info()
+    }
+
+    /// Cancela a contagem regressiva ou dispensa o erro. As filas que já
+    /// terminaram só voltam a agir depois de concluir outro download.
+    pub fn cancel_finish(&self) -> FinishInfo {
+        let info = {
+            let mut state = lock(&self.inner.finish);
+            if state.stop_countdown() {
+                info!("ação ao terminar a fila cancelada");
+                state.worked.clear();
+            }
+            state.error = None;
+            state.info()
+        };
+        self.inner.emit_finish(info.clone());
+        info
     }
 
     /// Antivírus que está no lugar do Defender, se houver.
@@ -584,6 +659,7 @@ impl Engine {
             self.inner
                 .store
                 .set_status(id, DownloadStatus::Paused, None)?;
+            self.inner.forget_finished()?;
             self.inner.stop_active(id).await;
             self.inner.emit_update(id);
         }
@@ -659,6 +735,12 @@ impl Engine {
         self.inner
             .store
             .set_status(id, DownloadStatus::Paused, None)?;
+        if matches!(
+            row.status,
+            DownloadStatus::Queued | DownloadStatus::Downloading
+        ) {
+            self.inner.forget_finished()?;
+        }
         self.inner.stop_active(id).await;
         self.inner.store.delete(id)?;
         let _ = self.inner.events.send(Event::DownloadRemoved { id });
@@ -1322,6 +1404,7 @@ impl Inner {
                 warn!("falha na verificação de {id}: {e:#}");
             }
             inner.emit_update(id);
+            inner.review_finish();
         });
     }
 
@@ -1396,6 +1479,7 @@ impl Inner {
             schedule: q.schedule,
             open: forced || q.schedule.is_open(day, minute),
             forced,
+            on_finish: q.on_finish,
         }
     }
 
@@ -1501,10 +1585,106 @@ impl Inner {
         self.emit_update(id);
     }
 
+    /// Inicia o que couber e confere se alguma fila terminou.
+    fn schedule(self: &Arc<Self>) {
+        self.start_next();
+        self.review_finish();
+    }
+
+    fn emit_finish(&self, finish: FinishInfo) {
+        let _ = self.events.send(Event::FinishChanged { finish });
+    }
+
+    /// Alguém pausou ou removeu um download: há uma pessoa no PC. Esquece as
+    /// filas sem nada pendente, para o PC não desligar por causa disso.
+    fn forget_finished(&self) -> Result<()> {
+        let mut state = lock(&self.finish);
+        let busy = self.store.busy_queues()?;
+        state.worked.retain(|q| busy.contains(q));
+        Ok(())
+    }
+
+    /// Fila que terminou e a ação dela, se já dá para agir.
+    fn finished_queue(&self, worked: &mut HashSet<QueueId>) -> Result<Option<QueueRow>> {
+        let queues = self.store.queues()?;
+        worked.retain(|id| {
+            queues
+                .iter()
+                .any(|q| q.id == *id && q.on_finish != FinishAction::Nothing)
+        });
+        if worked.is_empty() || !lock(&self.active).is_empty() || self.store.has_scan_running()? {
+            return Ok(None);
+        }
+        let queued = self.store.queued()?;
+        // Algo está para começar em outra fila: espera também.
+        let video_ready = queued.iter().any(|d| d.2) && self.video_ready();
+        let about_to_start = queues
+            .iter()
+            .filter(|q| self.queue_info(q).open)
+            .any(|q| queued.iter().any(|d| d.1 == q.id && (!d.2 || video_ready)));
+        if about_to_start {
+            return Ok(None);
+        }
+        Ok(queues
+            .into_iter()
+            .filter(|q| worked.contains(&q.id) && !queued.iter().any(|d| d.1 == q.id))
+            .max_by_key(|q| q.on_finish))
+    }
+
+    /// Começa, troca ou desiste da contagem regressiva conforme o estado das
+    /// filas. Pode ser chamada a qualquer momento.
+    fn review_finish(self: &Arc<Self>) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let info = {
+            let mut state = lock(&self.finish);
+            if state.power.is_none() || (state.worked.is_empty() && state.countdown.is_none()) {
+                return;
+            }
+            let target = match self.finished_queue(&mut state.worked) {
+                Ok(t) => t,
+                Err(e) => {
+                    warn!("falha ao conferir se a fila terminou: {e:#}");
+                    None
+                }
+            };
+            let current = state.countdown.as_ref().map(|c| (c.queue_id, c.action));
+            if current == target.as_ref().map(|q| (q.id, q.on_finish)) {
+                return;
+            }
+            state.stop_countdown();
+            if let Some(q) = target {
+                info!(
+                    "fila \"{}\" terminou: {:?} em instantes",
+                    q.name, q.on_finish
+                );
+                state.error = None;
+                state.countdown = Some(FinishCountdown {
+                    queue_id: q.id,
+                    queue: q.name,
+                    action: q.on_finish,
+                    seconds: state.seconds.unwrap_or(FINISH_COUNTDOWN),
+                });
+                state.timer = CancellationToken::new();
+                tokio::spawn(count_down(self.clone(), state.timer.clone()));
+            }
+            state.info()
+        };
+        let counting = info.countdown.is_some();
+        self.emit_finish(info);
+        // O aviso precisa ser visto; a janela que abrir busca a contagem.
+        if counting && !crate::server::ui_connected() {
+            crate::window::open(&Engine {
+                inner: self.clone(),
+            });
+        }
+    }
+
     /// Inicia downloads de cada fila aberta, na ordem, até o limite dela e
     /// até o limite total (todas as filas). A ordem da lista decide quem
     /// entra primeiro quando o limite total aperta.
-    fn schedule(self: &Arc<Self>) {
+    fn start_next(self: &Arc<Self>) {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
@@ -1585,6 +1765,49 @@ impl Inner {
     }
 }
 
+/// Contagem regressiva até a ação. Conta em passos de um segundo, e não por um
+/// horário final: se o PC for suspenso no meio, ela continua de onde estava
+/// em vez de disparar assim que ele voltar.
+async fn count_down(inner: Arc<Inner>, timer: CancellationToken) {
+    let (action, power) = loop {
+        tokio::select! {
+            _ = inner.stop.cancelled() => return,
+            _ = timer.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        let mut state = lock(&inner.finish);
+        // Cancelada (e talvez trocada por outra) enquanto esperava a trava.
+        if timer.is_cancelled() {
+            return;
+        }
+        let Some(c) = state.countdown.as_mut() else {
+            return;
+        };
+        c.seconds = c.seconds.saturating_sub(1);
+        let done = (c.seconds == 0).then_some(c.action);
+        if done.is_some() {
+            state.countdown = None;
+            state.worked.clear();
+        }
+        inner.emit_finish(state.info());
+        if let (Some(action), Some(power)) = (done, state.power.clone()) {
+            break (action, power);
+        }
+    };
+    info!("ação ao terminar a fila: {action:?}");
+    // Suspender só volta quando o PC acorda.
+    let result = tokio::task::spawn_blocking(move || power(action)).await;
+    if let Err(e) = result.map_err(Into::into).and_then(|r| r) {
+        warn!("falha na ação ao terminar a fila ({action:?}): {e:#}");
+        let info = {
+            let mut state = lock(&inner.finish);
+            state.error = Some((action, format!("{e:#}")));
+            state.info()
+        };
+        inner.emit_finish(info);
+    }
+}
+
 /// Tarefa de um download: executa e registra o resultado final.
 async fn run(inner: Arc<Inner>, id: DownloadId, cancel: CancellationToken, live: Arc<Live>) {
     let result = download(&inner, id, &cancel, &live).await;
@@ -1597,10 +1820,15 @@ async fn run(inner: Arc<Inner>, id: DownloadId, cancel: CancellationToken, live:
             info!("download {id} concluído");
             if let Err(e) = inner.store.set_status(id, DownloadStatus::Completed, None) {
                 warn!("falha ao salvar conclusão de {id}: {e:#}");
-            } else if scan {
-                match inner.store.set_scan(id, &ScanState::Scanning) {
-                    Ok(()) => inner.spawn_scan(id),
-                    Err(e) => warn!("falha ao pedir a verificação de {id}: {e:#}"),
+            } else {
+                if let Ok(row) = inner.row(id) {
+                    lock(&inner.finish).worked.insert(row.queue_id);
+                }
+                if scan {
+                    match inner.store.set_scan(id, &ScanState::Scanning) {
+                        Ok(()) => inner.spawn_scan(id),
+                        Err(e) => warn!("falha ao pedir a verificação de {id}: {e:#}"),
+                    }
                 }
             }
         }

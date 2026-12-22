@@ -113,6 +113,7 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
     engine.set_tools(Tools::new(dir.join("tools")));
     engine.set_updater(Updater::new(dir.join("update")));
+    engine.set_power(rusc_core::power::run);
     engine.start()?;
     #[cfg(windows)]
     if let Err(e) = clipwatch::start(ClipboardActions(engine.clone())) {
