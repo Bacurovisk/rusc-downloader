@@ -63,6 +63,7 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Mark-of-the-Web nos arquivos baixados, pela API oficial do Windows (`IAttachmentExecute`) | ✅ |
 | Verificação com o Microsoft Defender: automática ao concluir (opcional) ou avulsa, com o resultado na lista | ✅ |
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
+| Busca na lista (lupa ou Ctrl+F): por nome, site, data ou mês, mesmo com milhares de downloads | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 | Captura pelo navegador: extensão para Chrome, Edge, Brave e Firefox (MV3 + native messaging), sem hooks nem DLL | ✅ |
 | Área de transferência: link de arquivo ou de vídeo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
@@ -226,7 +227,8 @@ Ficam em `%LOCALAPPDATA%\Rusc Downloader\plugins`. Para criar o seu, veja o [gui
 ### Protocolo IPC
 
 Cada mensagem é um JSON UTF-8 precedido de um `u32` little-endian com o tamanho
-(o mesmo formato do native messaging dos navegadores, limite de 1 MiB).
+(o mesmo formato do native messaging dos navegadores, limite de 64 MiB por mensagem, para caber a lista
+inteira de quem nunca a limpa; do host para o Chrome o limite é 1 MiB, e só passam respostas curtas).
 No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 
 ```jsonc
@@ -422,10 +424,18 @@ download: respeita filas, horários e limites de simultâneos, mostra o progress
 ser pausado e retomado.
 
 - **Automático** (seletor ao lado do campo do link): páginas de vídeo do YouTube, Vimeo,
-  Dailymotion, Twitch, TikTok, Instagram (reels) e Facebook viram vídeo na qualidade padrão;
+  Dailymotion, Twitch, TikTok, Instagram, Facebook, X (Twitter) e Pinterest viram vídeo na qualidade padrão;
   qualquer outro link é baixado como arquivo. Para os
   [outros sites do yt-dlp](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md),
   escolha uma das opções **Vídeo** ou **Só áudio (MP3)** antes de adicionar.
+- **Nome do arquivo**: o título do vídeo. Nas redes sociais, onde o título é a legenda do post, vale
+  `rede-autor-id`, como `instagram-nosense.toons-ABC123.mp4`; se a rede não informar o autor, `rede-id`.
+  Do autor ficam só letras latinas, números, `.`, `_` e `-`; emojis e outros alfabetos saem.
+- **Redes sociais**: só vídeos, de posts públicos. Um post do Instagram, do X ou do Pinterest que só tem
+  fotos termina com o aviso de que não há vídeo; num post com vários, baixa o primeiro. No TikTok, o yt-dlp
+  dá preferência à versão sem marca d'água, quando a rede a oferece. O Rusc não apaga marcas gravadas na
+  imagem. Threads e Kwai não são suportados pelo yt-dlp. Respeite os direitos de quem publicou e as regras
+  de cada rede.
 - **Qualidade padrão dos vídeos** (nas configurações): melhor, até 1080p (de fábrica), 720p, 480p ou só áudio.
   Nos limites de resolução o Rusc prefere H.264 + AAC em MP4, que tocam em qualquer programa do
   Windows; em "melhor" vale a escolha do yt-dlp.
@@ -510,7 +520,8 @@ barra de tarefas.
   download: compactados (`zip`, `rar`, `7z`, `tar`, `gz`...), programas (`exe`, `msi`, `msix`,
   `apk`, `dmg`, `deb`...), imagens de disco (`iso`, `img`, `vhd`...), vídeo (`mp4`, `mkv`,
   `webm`...), áudio (`mp3`, `flac`, `m4a`...) e documentos (`pdf`, `epub`, `docx`, `xlsx`...).
-  Páginas e imagens ficam de fora. Lista completa em
+  Páginas e imagens ficam de fora. Posts do Instagram, do X e do Pinterest são sempre oferecidos, porque
+  pelo link não dá para saber se têm vídeo. Lista completa em
   [`crates/rusc-core/src/clipboard.rs`](crates/rusc-core/src/clipboard.rs).
 - O mesmo link não é oferecido de novo (o núcleo lembra os últimos 64 oferecidos) nem quando
   já está na lista de downloads.
@@ -540,7 +551,22 @@ Nome comprido é cortado com reticências; passe o mouse para ver o nome inteiro
 aparecem no rodapé, no lugar do resumo da fila, e somem quando a próxima ação dá certo ou após
 alguns segundos. Fechar a janela não interrompe os downloads.
 
-**Configurações** (botão à direita de **Adicionar**; clique de novo para voltar à lista). Cada
+**Buscar na lista** (lupa à direita de **Adicionar**, ou **Ctrl+F**). A lista vai filtrando enquanto
+você digita:
+
+- Procura no nome do arquivo e no site de onde ele veio. Maiúsculas e acentos não importam, a ordem
+  das palavras também não, e todas precisam combinar: `relatorio empresa` acha `Relatório.pdf`
+  baixado de `empresa.com.br`. Também dá para colar o link inteiro.
+- Datas digitadas valem pelo dia em que o download foi adicionado: `21/10`, `21/10/2026` ou
+  `10/2026`.
+- O seletor ao lado mostra só um mês (aparecem os meses que têm downloads). Serve para quando você
+  lembra mais ou menos quando baixou, mas não o nome.
+- A busca vale para a fila escolhida no rodapé; em **Todas as filas**, procura em tudo.
+- **Esc** ou a lupa fecham a busca. Adicionar um download também fecha, para ele aparecer na lista.
+
+A busca só encontra o que ainda está na lista: o que foi removido dela não aparece.
+
+**Configurações** (botão à direita da lupa; clique de novo para voltar à lista). Cada
 mudança vale na hora, sem botão de aplicar:
 
 - **Velocidade máxima (KiB/s)** e **Downloads ao mesmo tempo** (somando todas as filas), ambos com
@@ -597,7 +623,7 @@ Como funciona:
 Recursos:
 
 - **Menu de contexto** "Baixar com Rusc" em links e "Baixar mídia com Rusc" em vídeo, áudio
-  e imagem (se o Rusc falhar, baixa pelo navegador). Links de páginas de vídeo (YouTube, Vimeo etc.) não
+  e imagem (se o Rusc falhar, baixa pelo navegador). Links de páginas de vídeo (YouTube, Vimeo etc.) e de posts de redes sociais não
   são enviados pela extensão, por causa das regras das lojas: o ícone mostra `!`. Para baixá-los, veja
   [Vídeos (yt-dlp)](#vídeos-yt-dlp).
 - **Regras** (botão da extensão → *Regras de captura…*): ligar/desligar a captura, tamanho

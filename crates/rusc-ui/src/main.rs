@@ -13,6 +13,7 @@ mod format;
 mod plugins;
 mod queues;
 mod rules;
+mod search;
 mod update;
 mod video;
 
@@ -79,6 +80,7 @@ fn main() -> anyhow::Result<()> {
         window.set_downloads(ModelRc::from(v.model.clone()));
         window.set_queues(ModelRc::from(v.queue_items.clone()));
         window.set_queue_choices(ModelRc::from(v.queue_choices.clone()));
+        window.set_month_choices(ModelRc::from(v.month_choices.clone()));
     });
     VIEW.with_borrow(|v| v.refresh_queue_bar(&window));
 
@@ -302,6 +304,11 @@ fn main() -> anyhow::Result<()> {
             VIEW.with_borrow_mut(|v| v.select(&w, usize::try_from(index).unwrap_or(0)));
         });
     }
+    window.on_search_changed(|text, month| {
+        let month = usize::try_from(month).unwrap_or(0);
+        VIEW.with_borrow_mut(|v| v.set_search(&text, month));
+    });
+    find_shortcut(&window);
     {
         let weak = window.as_weak();
         window.on_new_queue(move || {
@@ -576,6 +583,32 @@ fn bring_to_front(w: &MainWindow) {
     w.window().with_winit_window(|win| {
         win.set_minimized(false);
         win.focus_window();
+    });
+}
+
+/// Ctrl+F abre a busca, esteja o foco onde estiver (ou em lugar nenhum).
+fn find_shortcut(w: &MainWindow) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+    use winit::{event::WindowEvent, keyboard::Key};
+    let weak = w.as_weak();
+    let mut ctrl = false;
+    w.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::ModifiersChanged(m) => {
+                // Com Alt junto é AltGr, que digita caracteres.
+                ctrl = m.state().control_key() && !m.state().alt_key();
+            }
+            WindowEvent::KeyboardInput { event, .. } if ctrl && event.state.is_pressed() => {
+                let is_f =
+                    matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("f"));
+                if let (true, Some(w)) = (is_f, weak.upgrade()) {
+                    w.invoke_open_search();
+                    return EventResult::PreventDefault;
+                }
+            }
+            _ => {}
+        }
+        EventResult::Propagate
     });
 }
 

@@ -135,6 +135,17 @@ async fn downloads_videos_through_the_queue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn social_posts_become_videos() {
+    let s = Setup::ready();
+    // No Instagram o yt-dlp para no primeiro vídeo e sai com o código 101.
+    for url in ["https://www.instagram.com/p/a/", "https://x.com/a/status/1"] {
+        let info = s.finished(s.add(url, None)).await;
+        assert_eq!(info.status, DownloadStatus::Completed, "{info:?}");
+        assert_eq!(info.video, Some(VideoQuality::P1080));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reports_errors() {
     let s = Setup::ready();
     let id = s.add("https://exemplo.com/erro", Some(VideoQuality::Best));

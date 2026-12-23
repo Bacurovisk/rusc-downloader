@@ -1,6 +1,7 @@
 //! Lista de downloads e filas como a janela mostra: filtro por fila, mais novos
 //! no topo, vez de cada um na fila, resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
 
+use crate::search::{self, Search};
 use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, finish, to_item, video};
 use rusc_ipc::{
     DownloadId, DownloadInfo, DownloadStatus, FinishAction, MINUTES_PER_DAY, QueueConfig, QueueId,
@@ -17,6 +18,12 @@ pub struct View {
     pub model: Rc<VecModel<DownloadItem>>,
     pub queue_items: Rc<VecModel<QueueItem>>,
     pub queue_choices: Rc<VecModel<SharedString>>,
+    /// "Qualquer data" e os meses que têm downloads.
+    pub month_choices: Rc<VecModel<SharedString>>,
+    /// Os mesmos meses, sem a primeira opção.
+    months: Vec<search::Month>,
+    /// O que está sendo procurado (vazio = mostra tudo).
+    search: Search,
     pub queues: Vec<QueueInfo>,
     /// Fila mostrada (`None` = todas). Downloads novos vão para ela.
     pub filter: Option<QueueId>,
@@ -41,6 +48,9 @@ impl Default for View {
             model: Rc::new(VecModel::default()),
             queue_items: Rc::new(VecModel::default()),
             queue_choices: Rc::new(VecModel::from(vec![SharedString::from(ALL_QUEUES)])),
+            month_choices: Rc::new(VecModel::from(vec![SharedString::from(search::ANY_DATE)])),
+            months: Vec::new(),
+            search: Search::default(),
             queues: Vec::new(),
             filter: None,
             select_new_queue: false,
@@ -65,7 +75,7 @@ fn waiting_at(d: &DownloadInfo) -> Option<(QueueId, i64)> {
 
 impl View {
     fn shows(&self, d: &DownloadInfo) -> bool {
-        self.filter.is_none_or(|q| d.queue_id == q)
+        self.filter.is_none_or(|q| d.queue_id == q) && self.search.matches(d)
     }
 
     fn item(&self, d: &DownloadInfo) -> DownloadItem {
@@ -144,14 +154,49 @@ impl View {
         list.sort_by_key(|d| std::cmp::Reverse(d.id));
         self.infos = list;
         self.rebuild();
+        self.refresh_months(w);
         self.refresh_tools(w);
+    }
+
+    /// Texto ou mês da busca mudou (`month`: 0 = qualquer data).
+    pub fn set_search(&mut self, text: &str, month: usize) {
+        let month = month.checked_sub(1).and_then(|i| self.months.get(i));
+        let search = Search::new(text, month.copied());
+        if search != self.search {
+            self.search = search;
+            self.rebuild();
+        }
+    }
+
+    /// Entraram ou saíram downloads: refaz a lista de meses da busca.
+    fn refresh_months(&mut self, w: &MainWindow) {
+        let months = search::months(&self.infos);
+        if months == self.months {
+            return;
+        }
+        let mut choices = vec![SharedString::from(search::ANY_DATE)];
+        choices.extend(months.iter().map(|m| search::month_name(*m).into()));
+        self.month_choices.set_vec(choices);
+        self.months = months;
+        let chosen = self.search.month;
+        let index = chosen.and_then(|m| self.months.iter().position(|x| *x == m));
+        if chosen.is_some() && index.is_none() {
+            // O último download daquele mês foi removido.
+            self.search.month = None;
+            self.rebuild();
+        }
+        w.set_search_month(index.and_then(|i| i32::try_from(i + 1).ok()).unwrap_or(0));
     }
 
     pub fn upsert(&mut self, w: &MainWindow, info: DownloadInfo) {
         let old = self.infos.iter().find(|d| d.id == info.id);
         let was_waiting = old.is_some_and(video::is_waiting);
         let waiting = video::is_waiting(&info);
+        let is_new = old.is_none();
         self.upsert_row(info);
+        if is_new {
+            self.refresh_months(w);
+        }
         if waiting != was_waiting {
             if waiting {
                 self.tools_dismissed = false;
@@ -167,12 +212,13 @@ impl View {
             Ok(i) => {
                 let old = std::mem::replace(&mut self.infos[i], info);
                 let info = &self.infos[i];
-                if old.queue_id != info.queue_id {
-                    // Pode entrar ou sair do filtro.
+                let row = self.visible.iter().position(|&v| v == id);
+                // Entrou ou saiu do filtro ou da busca (o nome chega depois).
+                if old.queue_id != info.queue_id || row.is_some() != self.shows(info) {
                     self.rebuild();
                     return;
                 }
-                if let Some(row) = self.visible.iter().position(|&v| v == id) {
+                if let Some(row) = row {
                     self.model.set_row_data(row, self.item(info));
                 }
                 waiting_at(&old)
@@ -196,6 +242,7 @@ impl View {
 
     pub fn remove(&mut self, w: &MainWindow, id: DownloadId) {
         self.remove_row(id);
+        self.refresh_months(w);
         self.refresh_tools(w);
     }
 
@@ -588,6 +635,50 @@ mod tests {
         moved.queue_id = 2;
         v.upsert_row(moved);
         expect(&v, &[("3", "Baixando"), ("1", "Baixando")]);
+    }
+
+    #[test]
+    fn search_keeps_up_with_changes() {
+        let mut v = View::default();
+        let named = |id, status, name: &str| {
+            let mut d = download(id, status);
+            d.file_name = name.into();
+            d
+        };
+        v.upsert_row(named(1, "completed", "foto.jpg"));
+        v.upsert_row(named(2, "queued", "filme.mkv"));
+        v.upsert_row(named(3, "queued", "foto2.jpg"));
+        v.set_search("foto", 0);
+        // A vez na fila continua contando quem está escondido.
+        expect(
+            &v,
+            &[("foto2.jpg", "2º na fila"), ("foto.jpg", "Concluído")],
+        );
+
+        // Novos e renomeados entram ou saem conforme o nome.
+        v.upsert_row(named(4, "queued", "outro.zip"));
+        v.upsert_row(named(5, "downloading", "a.bin"));
+        v.upsert_row(named(5, "downloading", "foto3.jpg"));
+        v.upsert_row(named(1, "completed", "x.jpg"));
+        expect(
+            &v,
+            &[("foto3.jpg", "Baixando"), ("foto2.jpg", "2º na fila")],
+        );
+
+        // Escondido que sai da fila adianta os visíveis.
+        v.remove_row(2);
+        expect(
+            &v,
+            &[("foto3.jpg", "Baixando"), ("foto2.jpg", "1º na fila")],
+        );
+
+        // Vale junto com a fila escolhida; limpar a busca traz tudo de volta.
+        v.filter = Some(2);
+        v.rebuild();
+        expect(&v, &[]);
+        v.filter = None;
+        v.set_search("", 0);
+        assert_eq!(rows(&v).len(), 4);
     }
 
     #[test]

@@ -110,7 +110,7 @@ pub fn offer_for(text: &str) -> Option<Offer> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return None;
     }
-    if video::is_video_page(&url) {
+    if video::is_video_page(&url) || video::is_social_post(&url) {
         return Some(Offer {
             file_name: video::placeholder_name(&url),
             url: url.to_string(),
@@ -184,6 +184,14 @@ mod tests {
         let o = offer_for("https://www.youtube.com/watch?v=abc").unwrap();
         assert!(o.video);
         assert_eq!(o.file_name, "Vídeo de youtube.com");
+        for post in [
+            "https://x.com/alguem/status/123?s=20",
+            "https://br.pinterest.com/pin/123/",
+            "https://pin.it/abc",
+            "https://www.instagram.com/p/abc/",
+        ] {
+            assert!(offer_for(post).unwrap().video, "{post}");
+        }
     }
 
     #[test]
@@ -201,6 +209,7 @@ mod tests {
             "veja https://ex.com/a.zip",
             "https://ex.com/a.zip\nhttps://ex.com/b.zip",
             "https://ex.com/zip",
+            "https://x.com/alguem",
         ] {
             assert_eq!(offer_for(t), None, "{t:?}");
         }

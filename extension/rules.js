@@ -59,7 +59,7 @@ export function nameFromUrl(url) {
 /**
  * Página de vídeo que o Rusc baixaria com o yt-dlp? A extensão não envia essas
  * páginas: as lojas proíbem facilitar o download de mídia protegida. A lista é
- * a de `is_video_page`, em crates/rusc-core/src/video.rs.
+ * a de `is_video_page` e `is_social_post`, em crates/rusc-core/src/video.rs.
  */
 export function isVideoPage(url) {
   let u;
@@ -68,8 +68,9 @@ export function isVideoPage(url) {
   } catch {
     return false;
   }
-  const host = u.hostname.replace(/^(www|m|music)\./, "");
+  const host = u.hostname.replace(/^(www|m|music|mobile)\./, "");
   const [a, b, c] = u.pathname.split("/").filter(Boolean);
+  if (/^(.+\.)?pinterest\.(com|\w\w)(\.(com|\w\w))?$/.test(host)) return a === "pin" && !!b;
   switch (host) {
     case "youtube.com":
       return (a === "watch" && !!u.searchParams.get("v")) || (["shorts", "live"].includes(a) && !!b);
@@ -78,6 +79,8 @@ export function isVideoPage(url) {
     case "fb.watch":
     case "clips.twitch.tv":
     case "vm.tiktok.com":
+    case "vt.tiktok.com":
+    case "pin.it":
       return !!a;
     case "vimeo.com":
       return /^\d+$/.test(a ?? "");
@@ -86,11 +89,15 @@ export function isVideoPage(url) {
     case "twitch.tv":
       return (a === "videos" && !!b) || (b === "clip" && !!c);
     case "tiktok.com":
-      return b === "video" && !!c;
+      return (b === "video" && !!c) || (a === "t" && !!b);
+    case "x.com":
+    case "twitter.com":
+      return b === "status" && !!c;
     case "instagram.com":
-      return a === "reel" && !!b;
+      return (["reel", "reels", "tv", "p"].includes(a) && !!b && !c) || (["reel", "p"].includes(b) && !!c);
     case "facebook.com":
-      return (a === "reel" && !!b) || b === "videos" || (a === "watch" && !!u.searchParams.get("v"));
+      return (a === "reel" && !!b) || b === "videos" || (["watch", "video.php"].includes(a) && !!u.searchParams.get("v"))
+        || (a === "share" && ["v", "r"].includes(b) && !!c);
     default:
       return false;
   }

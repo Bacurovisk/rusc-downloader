@@ -4,9 +4,10 @@
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Tamanho máximo de uma mensagem (1 MiB, igual ao limite do Chrome para
-/// mensagens enviadas pelo host nativo).
-pub const MAX_FRAME_LEN: usize = 1024 * 1024;
+/// Tamanho máximo de uma mensagem. Precisa caber a lista inteira de quem nunca
+/// a limpa: com 1 MiB, a janela não abria a partir de uns 2 mil downloads.
+/// (O Chrome só aceita 1 MiB do host nativo, mas ele só recebe respostas curtas.)
+pub const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {

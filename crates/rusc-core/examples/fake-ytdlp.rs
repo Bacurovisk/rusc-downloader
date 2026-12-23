@@ -81,4 +81,7 @@ fn main() {
         "RUSC-FILE {}",
         serde_json::to_string(&file.to_string_lossy()).unwrap()
     ));
+    if args.iter().any(|a| a == "--max-downloads") {
+        std::process::exit(101);
+    }
 }

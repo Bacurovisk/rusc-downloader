@@ -315,6 +315,15 @@ export component MainWindow inherits Window {
     in property <string> finish-detail;
     in property <bool> finish-counting;
 
+    // Busca na lista (lupa ou Ctrl+F).
+    in-out property <bool> searching;
+    in-out property <string> search-text;
+    // 0 = qualquer data, `n` = n-ésimo mês da lista.
+    in-out property <int> search-month: 0;
+    in property <[string]> month-choices: ["Qualquer data"];
+    // Muda a cada pedido para abrir: o campo pega o foco mesmo já aberto.
+    property <int> search-focus;
+
     // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
     in property <[QueueItem]> queues;
     in property <[string]> queue-choices: ["Todas as filas"];
@@ -343,6 +352,7 @@ export component MainWindow inherits Window {
     in property <PluginAsk> plugin-ask;
     in-out property <[PluginFieldItem]> plugin-fields;
 
+    callback search-changed(string, int);
     callback add-url(string, int);
     callback set-video-quality(int);
     callback install-tools();
@@ -392,6 +402,19 @@ export component MainWindow inherits Window {
     callback save-plugin();
     callback close-plugin-panel();
 
+    public function open-search() {
+        root.show-settings = false;
+        root.searching = true;
+        root.search-focus += 1;
+    }
+
+    function close-search() {
+        root.searching = false;
+        root.search-text = "";
+        root.search-month = 0;
+        root.search-changed("", 0);
+    }
+
     // Sair das configurações sai também das regras e dos plugins.
     changed show-settings => {
         root.show-rules = false;
@@ -410,6 +433,7 @@ export component MainWindow inherits Window {
                 text <=> root.new-url;
                 accepted(text) => {
                     root.show-settings = false;
+                    root.close-search();
                     root.add-url(text, root.add-mode);
                 }
             }
@@ -426,7 +450,21 @@ export component MainWindow inherits Window {
                 primary: true;
                 clicked => {
                     root.show-settings = false;
+                    root.close-search();
                     root.add-url(root.new-url, root.add-mode);
+                }
+            }
+
+            IconButton {
+                icon: @image-url("icons/search.svg");
+                tip: root.searching && !root.show-settings ? "Fechar a busca" : "Buscar na lista (Ctrl+F)";
+                primary: root.searching && !root.show-settings;
+                clicked => {
+                    if (root.searching && !root.show-settings) {
+                        root.close-search();
+                    } else {
+                        root.open-search();
+                    }
                 }
             }
 
@@ -438,6 +476,49 @@ export component MainWindow inherits Window {
                     root.editing-queue = false;
                     root.show-settings = !root.show-settings;
                 }
+            }
+        }
+
+        if root.searching && !root.show-settings: HorizontalBox {
+            padding: 0px;
+            LineEdit {
+                property <int> focus-request: root.search-focus;
+                placeholder-text: "Nome, site ou data (ex.: 21/10)";
+                accessible-label: "Buscar na lista";
+                text <=> root.search-text;
+                init => {
+                    self.focus();
+                }
+                changed focus-request => {
+                    self.focus();
+                    self.select-all();
+                }
+                edited(text) => {
+                    root.search-changed(text, root.search-month);
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.close-search();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            // Só os meses que têm downloads.
+            ComboBox {
+                width: 170px;
+                model: root.month-choices;
+                current-index <=> root.search-month;
+                selected => {
+                    root.search-changed(root.search-text, self.current-index);
+                }
+            }
+
+            Text {
+                text: root.downloads.length == 1 ? "1 download" : root.downloads.length + " downloads";
+                color: #808080;
+                vertical-alignment: center;
             }
         }
 
@@ -513,6 +594,7 @@ export component MainWindow inherits Window {
                     text: "Adicionar";
                     primary: true;
                     clicked => {
+                        root.close-search();
                         root.accept-offer(root.offer-video ? root.offer-quality : 0);
                     }
                 }
@@ -763,6 +845,16 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
+
+            if root.searching && !root.show-settings && root.downloads.length == 0: Text {
+                width: 100%;
+                height: 100%;
+                text: root.queue-index > 0 ? "Nada encontrado nesta fila. Para buscar em todas, escolha \"Todas as filas\" no rodapé." : "Nada encontrado.";
+                color: #808080;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
             }
 
             // Tela de configurações: cada mudança vale na hora.

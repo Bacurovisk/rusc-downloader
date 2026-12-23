@@ -681,7 +681,8 @@ impl Engine {
         };
         // Com nome de arquivo (captura do navegador) o link já é o do arquivo.
         let video = req.video.or_else(|| {
-            (file_name.is_empty() && video::is_video_page(&url)).then_some(settings.video_quality)
+            (file_name.is_empty() && (video::is_video_page(&url) || video::is_social_post(&url)))
+                .then_some(settings.video_quality)
         });
         // As regras só decidem o que o pedido não trouxe. Se o nome ainda vai ser
         // descoberto, a fila é um palpite pelo link e a decisão final (com a
