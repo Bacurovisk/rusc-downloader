@@ -175,6 +175,8 @@ export struct DownloadItem {
     // Detalhes em vermelho: falhou ou o Defender encontrou uma ameaça.
     alert: bool,
     completed: bool,
+    // Concluído, mas o arquivo foi apagado ou movido: nome riscado.
+    missing: bool,
     can-open: bool,
     can-scan: bool,
     // Caminho completo do arquivo final (para "Abrir" e "Abrir pasta").
@@ -752,6 +754,16 @@ export component MainWindow inherits Window {
                                     font-weight: 700;
                                     overflow: elide;
                                     vertical-alignment: center;
+                                    color: item.missing ? #808080 : Palette.foreground;
+                                }
+
+                                // O Text do Slint não tem riscado: linha até onde o nome vai.
+                                if item.missing: Rectangle {
+                                    x: 0px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: min(parent.width, name-text.preferred-width);
+                                    height: 1px;
+                                    background: #808080;
                                 }
 
                                 Tooltip {
@@ -804,7 +816,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if item.completed: IconButton {
+                                if item.completed && !item.missing: IconButton {
                                     icon: @image-url("icons/folder.svg");
                                     tip: "Abrir pasta";
                                     clicked => {

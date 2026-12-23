@@ -69,7 +69,7 @@ export function isVideoPage(url) {
     return false;
   }
   const host = u.hostname.replace(/^(www|m|music|mobile)\./, "");
-  const [a, b, c] = u.pathname.split("/").filter(Boolean);
+  const [a, b, c, d] = u.pathname.split("/").filter(Boolean);
   if (/^(.+\.)?pinterest\.(com|\w\w)(\.(com|\w\w))?$/.test(host)) return a === "pin" && !!b;
   switch (host) {
     case "youtube.com":
@@ -89,7 +89,7 @@ export function isVideoPage(url) {
     case "twitch.tv":
       return (a === "videos" && !!b) || (b === "clip" && !!c);
     case "tiktok.com":
-      return (b === "video" && !!c) || (a === "t" && !!b);
+      return (["video", "photo"].includes(b) && !!c) || (a === "t" && !!b);
     case "x.com":
     case "twitter.com":
       return b === "status" && !!c;
@@ -97,7 +97,11 @@ export function isVideoPage(url) {
       return (["reel", "reels", "tv", "p"].includes(a) && !!b && !c) || (["reel", "p"].includes(b) && !!c);
     case "facebook.com":
       return (a === "reel" && !!b) || b === "videos" || (["watch", "video.php"].includes(a) && !!u.searchParams.get("v"))
-        || (a === "share" && ["v", "r"].includes(b) && !!c);
+        || (a === "share" && !!b && (!c || ["v", "r", "p"].includes(b))) || (b === "posts" && !!c)
+        || (a === "groups" && ["posts", "permalink"].includes(c) && !!d)
+        || (["permalink.php", "story.php"].includes(a) && !!u.searchParams.get("story_fbid"))
+        || (["photo", "photo.php"].includes(a) && !!u.searchParams.get("fbid"))
+        || (b === "photos" && /^\d+$/.test(u.pathname.split("/").filter(Boolean).at(-1)));
     default:
       return false;
   }

@@ -10,6 +10,7 @@ slint::include_modules!();
 
 mod finish;
 mod format;
+mod missing;
 mod plugins;
 mod queues;
 mod rules;
@@ -520,7 +521,10 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
     let _ = slint::invoke_from_event_loop(move || {
         let Some(w) = weak.upgrade() else { return };
         match update {
-            UiUpdate::Replace(list) => VIEW.with_borrow_mut(|v| v.replace(&w, list)),
+            UiUpdate::Replace(list) => {
+                VIEW.with_borrow_mut(|v| v.replace(&w, list));
+                missing::check_now(&w);
+            }
             UiUpdate::Upsert(info) => VIEW.with_borrow_mut(|v| v.upsert(&w, info)),
             UiUpdate::Remove(id) => VIEW.with_borrow_mut(|v| v.remove(&w, id)),
             UiUpdate::Antivirus(other) => w.set_other_antivirus(other.unwrap_or_default().into()),
@@ -626,16 +630,18 @@ fn show_without_focus(w: &MainWindow) {
 /// Linha da lista. `queue_name` é acrescentado aos detalhes (na visão "Todas as filas").
 /// `place`: a vez dele na fila (só para quem está esperando).
 /// `tools_ready`: os componentes de vídeo existem.
+/// `missing`: o arquivo concluído não está mais na pasta.
 fn to_item(
     d: &DownloadInfo,
     queue_name: Option<&str>,
     place: Option<usize>,
     tools_ready: bool,
+    missing: bool,
 ) -> DownloadItem {
     let mut detail = if video::is_waiting(d) && !tools_ready {
         "Na fila · aguardando os componentes de vídeo".to_owned()
     } else {
-        format::detail(d, place)
+        format::detail(d, place, missing)
     };
     if let Some(q) = queue_name {
         detail = format!("{q} · {detail}");
@@ -665,14 +671,16 @@ fn to_item(
         can_resume: d.status.is_resumable_by_user(),
         alert: d.status == DownloadStatus::Failed || condemned,
         completed,
-        can_open: completed && !condemned,
-        can_scan: completed && d.scan != Some(ScanState::Scanning),
-        path: std::path::Path::new(&d.dir)
-            .join(&d.file_name)
-            .to_string_lossy()
-            .into_owned()
-            .into(),
+        missing,
+        can_open: completed && !condemned && !missing,
+        can_scan: completed && !missing && d.scan != Some(ScanState::Scanning),
+        path: file_path(d).to_string_lossy().into_owned().into(),
     }
+}
+
+/// Onde fica o arquivo pronto.
+fn file_path(d: &DownloadInfo) -> std::path::PathBuf {
+    std::path::Path::new(&d.dir).join(&d.file_name)
 }
 
 /// Quanto tempo um erro ou uma dica fica no rodapé.

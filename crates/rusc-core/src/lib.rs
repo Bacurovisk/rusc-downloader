@@ -8,6 +8,7 @@
 //! * [`ratelimit::RateLimiter`]: limite global de velocidade.
 //! * [`server`]: atende clientes (interface, extensão) pelo protocolo `rusc-ipc`.
 //! * [`video`]: vídeos pelo yt-dlp; [`tools`]: obtém o yt-dlp, o ffmpeg e o Deno.
+//! * [`photos`]: fotos dos posts de redes sociais.
 //! * [`update`]: versões novas do próprio Rusc, com assinatura conferida.
 //! * [`mark`]: Mark-of-the-Web; [`defender`]: verificação com o Microsoft Defender.
 //! * [`proc`]: programas externos sem console e sem deixar órfãos.
@@ -23,10 +24,12 @@ pub mod clipboard;
 mod com;
 pub mod defender;
 pub mod engine;
+pub mod facebook;
 pub mod fileio;
 pub mod http;
 pub mod icon;
 pub mod mark;
+pub mod photos;
 pub mod plugins;
 pub mod power;
 pub mod proc;

@@ -190,7 +190,8 @@ mod tests {
             "https://pin.it/abc",
             "https://www.instagram.com/p/abc/",
         ] {
-            assert!(offer_for(post).unwrap().video, "{post}");
+            let o = offer_for(post).unwrap();
+            assert!(o.video && o.file_name.starts_with("Post de "), "{o:?}");
         }
     }
 

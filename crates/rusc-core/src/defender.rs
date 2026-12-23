@@ -64,7 +64,8 @@ pub async fn scan(exe: Option<&Path>, file: &Path) -> ScanState {
     let Some(exe) = exe else {
         return failed("o Microsoft Defender não foi encontrado");
     };
-    if !file.is_file() {
+    // Pode ser a pasta de um post com várias fotos.
+    if !file.exists() {
         return failed("o arquivo não está mais na pasta");
     }
     let mut cmd = proc::command(exe);

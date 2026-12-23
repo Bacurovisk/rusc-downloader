@@ -2,12 +2,14 @@
 //! no topo, vez de cada um na fila, resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
 
 use crate::search::{self, Search};
-use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, finish, to_item, video};
+use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, file_path, finish, to_item, video};
 use rusc_ipc::{
     DownloadId, DownloadInfo, DownloadStatus, FinishAction, MINUTES_PER_DAY, QueueConfig, QueueId,
     QueueInfo, Schedule, ToolUpdate, ToolsInfo, days,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Primeira opção do seletor de filas.
@@ -34,6 +36,8 @@ pub struct View {
     infos: Vec<DownloadInfo>,
     /// Ids na mesma ordem das linhas de `model`.
     visible: Vec<DownloadId>,
+    /// Concluídos cujo arquivo não está mais na pasta (ver `missing.rs`).
+    missing: HashSet<DownloadId>,
     /// Componentes de vídeo (`None` = o núcleo ainda não disse).
     tools: Option<ToolsInfo>,
     /// "Agora não": a faixa volta quando outro vídeo entrar na fila.
@@ -56,6 +60,7 @@ impl Default for View {
             select_new_queue: false,
             infos: Vec::new(),
             visible: Vec::new(),
+            missing: HashSet::new(),
             tools: None,
             tools_dismissed: false,
             updates_dismissed: Vec::new(),
@@ -84,7 +89,29 @@ impl View {
             .then(|| self.queues.iter().find(|q| q.id == d.queue_id))
             .flatten()
             .map(|q| q.name.as_str());
-        to_item(d, queue_name, self.place(d), self.tools_ready())
+        let missing = d.status == DownloadStatus::Completed && self.missing.contains(&d.id);
+        to_item(d, queue_name, self.place(d), self.tools_ready(), missing)
+    }
+
+    /// Arquivos dos downloads concluídos, do mais novo para o mais antigo.
+    pub fn completed_files(&self) -> Vec<(DownloadId, PathBuf)> {
+        self.infos
+            .iter()
+            .filter(|d| d.status == DownloadStatus::Completed && !d.file_name.is_empty())
+            .map(|d| (d.id, file_path(d)))
+            .collect()
+    }
+
+    /// Arquivos sumiram ou voltaram: refaz só as linhas deles.
+    pub fn set_missing(&mut self, missing: HashSet<DownloadId>) {
+        let old = std::mem::replace(&mut self.missing, missing);
+        for id in old.symmetric_difference(&self.missing) {
+            let info = self.infos.iter().find(|d| d.id == *id);
+            let row = self.visible.iter().position(|v| v == id);
+            if let (Some(d), Some(row)) = (info, row) {
+                self.model.set_row_data(row, self.item(d));
+            }
+        }
     }
 
     /// Vez na fila (1 = o próximo). Vídeo sem os componentes não conta: a fila

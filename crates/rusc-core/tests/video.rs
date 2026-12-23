@@ -137,12 +137,102 @@ async fn downloads_videos_through_the_queue() {
 #[tokio::test(flavor = "multi_thread")]
 async fn social_posts_become_videos() {
     let s = Setup::ready();
-    // No Instagram o yt-dlp para no primeiro vídeo e sai com o código 101.
-    for url in ["https://www.instagram.com/p/a/", "https://x.com/a/status/1"] {
+    for url in [
+        "https://www.instagram.com/reel/a/",
+        "https://x.com/a/status/1",
+    ] {
         let info = s.finished(s.add(url, None)).await;
         assert_eq!(info.status, DownloadStatus::Completed, "{info:?}");
         assert_eq!(info.video, Some(VideoQuality::P1080));
     }
+    // Só o áudio de um post: o yt-dlp para no primeiro vídeo, com o código 101.
+    let id = s.add("https://www.instagram.com/p/a/", Some(VideoQuality::Audio));
+    assert_eq!(s.finished(id).await.status, DownloadStatus::Completed);
+}
+
+/// Imagens de `/1.jpg` e `/2.jpg` (com 10 e 20 bytes); o resto dá 404.
+async fn photo_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let (status, len) = match req.split_whitespace().nth(1) {
+                    Some(p) if p.starts_with("/1.jpg") => ("200 OK", 10),
+                    Some(p) if p.starts_with("/2.jpg") => ("200 OK", 20),
+                    _ => ("404 Not Found", 0),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: image/jpeg\r\n\
+                     Content-Length: {len}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&vec![7u8; len]).await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_photos_of_posts() {
+    let s = Setup::ready();
+    let port = photo_server().await;
+    // Uma foto: um arquivo.
+    let one = s.add(&format!("https://x.com/ana/status/1?porta={port}"), None);
+    let info = s.finished(one).await;
+    assert_eq!(info.status, DownloadStatus::Completed, "{info:?}");
+    assert_eq!(info.file_name, "x-ana-1.jpg");
+    assert_eq!((info.downloaded, info.total_size), (10, Some(10)));
+    // Várias: uma pasta, com os vídeos junto e na ordem do post.
+    let url = format!("https://www.instagram.com/p/P/?porta={port}");
+    let mixed = s.add(&url, None);
+    let info = s.finished(mixed).await;
+    assert_eq!(info.status, DownloadStatus::Completed, "{info:?}");
+    assert_eq!(info.file_name, "instagram-ana.b-P");
+    assert_eq!(info.total_size, Some(10 + 5 + 20));
+    let again = s.add(&url, None);
+    assert_eq!(s.finished(again).await.file_name, "instagram-ana.b-P (1)");
+    assert_eq!(
+        s.files(),
+        ["instagram-ana.b-P", "instagram-ana.b-P (1)", "x-ana-1.jpg"]
+    );
+    let dir = s.tmp.path().join("dl").join("instagram-ana.b-P (1)");
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "instagram-ana.b-P (1)-1.jpg",
+            "instagram-ana.b-P (1)-2.mp4",
+            "instagram-ana.b-P (1)-3.jpg"
+        ]
+    );
+    // Apagar leva só o que é do post.
+    std::fs::write(dir.join("minha.txt"), b"x").unwrap();
+    s.engine.remove(again, true).await.unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    s.engine.remove(mixed, true).await.unwrap();
+    assert_eq!(s.files(), ["instagram-ana.b-P (1)", "x-ana-1.jpg"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn incomplete_posts_fail() {
+    let s = Setup::ready();
+    let port = photo_server().await;
+    let id = s.add(
+        &format!("https://www.instagram.com/p/falha/?porta={port}"),
+        None,
+    );
+    let info = s.finished(id).await;
+    assert_eq!(info.status, DownloadStatus::Failed, "{info:?}");
+    assert!(s.files().is_empty(), "sem restos: {:?}", s.files());
 }
 
 #[tokio::test(flavor = "multi_thread")]

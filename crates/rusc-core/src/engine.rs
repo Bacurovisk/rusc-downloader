@@ -48,6 +48,7 @@ use crate::defender;
 use crate::fileio;
 use crate::http;
 use crate::mark;
+use crate::photos;
 use crate::plugins::{Network, Plugins};
 use crate::ratelimit::RateLimiter;
 use crate::rules;
@@ -847,7 +848,16 @@ impl Engine {
             let final_path = Path::new(&row.dir).join(&row.file_name);
             remove_if_exists(&fileio::part_path(&final_path)).await;
             if delete_file && row.status == DownloadStatus::Completed {
-                remove_if_exists(&final_path).await;
+                if row.video.is_some() && final_path.is_dir() {
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) = remove_post(&final_path) {
+                            warn!("não foi possível apagar {}: {e}", final_path.display());
+                        }
+                    })
+                    .await?;
+                } else {
+                    remove_if_exists(&final_path).await;
+                }
             }
         }
         Ok(())
@@ -2202,9 +2212,12 @@ async fn download_video(
     // Absoluta: o yt-dlp roda com a pasta de trabalho como pasta atual.
     let dir = &std::path::absolute(&row.dir)?;
     let found = lock(&inner.tools).tools.find();
+    let Some(url) = or_cancel(cancel, photos::canonical_link(&row.url)).await else {
+        return Ok(false);
+    };
     let job = video::Job {
         tools: found.context("faltam componentes de vídeo (yt-dlp, ffmpeg ou Deno)")?,
-        url: row.url.clone(),
+        url,
         referrer: row.referrer.clone(),
         quality,
         work_dir: video::work_dir(dir, id),
@@ -2256,46 +2269,46 @@ async fn download_video(
         inner.emit_update(id);
     })
     .await;
+    let result = match result {
+        Ok(Some(items)) => fetch_photos(inner, id, &job, items, cancel, live).await,
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    };
     live.speed.store(0, Ordering::Relaxed);
     let total = live.total.load(Ordering::Relaxed);
     let done = live.downloaded.load(Ordering::Relaxed);
     inner
         .store
         .save_video_progress(id, (total > 0).then_some(total), done)?;
-    let Ok(Some(file)) = result else {
+    let Ok(Some(files)) = result else {
         // Parado ou com erro: só fica a pasta se houver partes para continuar.
-        let work = job.work_dir;
+        let (work, tmp) = (job.work_dir.clone(), job.tmp_dir());
         tokio::task::spawn_blocking(move || {
-            let _ = tools::remove_dir(&work.join("tmp"));
+            let _ = tools::remove_dir(&tmp);
             let _ = std::fs::remove_dir(&work); // recusa se não estiver vazia
         })
         .await?;
         return result.map(|_| false);
     };
 
-    let size = tokio::fs::metadata(&file)
-        .await
-        .context("o yt-dlp não deixou o arquivo pronto")?
-        .len();
-    let ext = file
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "mp4".to_owned());
+    let mut size = 0;
+    for file in &files {
+        size += tokio::fs::metadata(file)
+            .await
+            .context("o yt-dlp não deixou o arquivo pronto")?
+            .len();
+    }
     if title.is_empty() {
         title = "vídeo".to_owned();
     }
-    let wanted = http::sanitize_file_name(&format!("{title}.{ext}"));
     let target = {
         let _naming = lock(&inner.naming);
         let reserved = inner.store.reserved_names(&row.dir, id)?;
-        let target = fileio::unique_path_with(dir, &wanted, |n| reserved.iter().any(|r| r == n));
-        std::fs::rename(&file, &target)
-            .with_context(|| format!("não foi possível mover para {}", target.display()))?;
-        target
+        place(&files, dir, &title, &job.work_dir, |n| {
+            reserved.iter().any(|r| r == n)
+        })?
     };
-    let name = target
-        .file_name()
-        .map_or(wanted, |n| n.to_string_lossy().into_owned());
+    let name = file_name_of(&target);
     inner.store.set_file_name(id, &name)?;
     inner.store.save_video_progress(id, Some(size), size)?;
     live.downloaded.store(size, Ordering::Relaxed);
@@ -2310,6 +2323,111 @@ async fn download_video(
     .await?;
     mark_file(row, target).await?;
     Ok(true)
+}
+
+/// Baixa as fotos do post. Devolve todos os arquivos, na ordem do post, ou
+/// `None` se `cancel` disparou.
+async fn fetch_photos(
+    inner: &Inner,
+    id: DownloadId,
+    job: &video::Job,
+    items: Vec<video::Item>,
+    cancel: &CancellationToken,
+    live: &Live,
+) -> Result<Option<Vec<PathBuf>>> {
+    if items.iter().any(|i| matches!(i, video::Item::Photo(_))) {
+        // O tamanho das fotos só se conhece ao baixá-las.
+        live.total.store(0, Ordering::Relaxed);
+    }
+    let mut files = Vec::with_capacity(items.len());
+    for (n, item) in items.into_iter().enumerate() {
+        let photo = match item {
+            video::Item::File(file) => {
+                files.push(file);
+                continue;
+            }
+            video::Item::Photo(photo) => photo,
+        };
+        let stem = job.tmp_dir().join(format!("foto-{n}"));
+        let before = live.downloaded.load(Ordering::Relaxed);
+        let fetch = photos::fetch(&inner.client, &inner.limiter, &photo, &stem, |n| {
+            live.downloaded.fetch_add(n, Ordering::Relaxed);
+        });
+        let Some(file) = or_cancel(cancel, fetch).await else {
+            live.downloaded.store(before, Ordering::Relaxed);
+            return Ok(None);
+        };
+        files.push(file?);
+        inner.emit_update(id);
+    }
+    Ok(Some(files))
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Põe os arquivos prontos em `dir`: um só vira `título.ext`; vários, uma pasta
+/// `título` com `título-1.ext`, `título-2.ext`... Devolve o caminho final.
+fn place(
+    files: &[PathBuf],
+    dir: &Path,
+    title: &str,
+    work: &Path,
+    reserved: impl Fn(&str) -> bool,
+) -> Result<PathBuf> {
+    let ext = |f: &Path| {
+        f.extension()
+            .map_or_else(|| "mp4".to_owned(), |e| e.to_string_lossy().into_owned())
+    };
+    let rename = |from: &Path, to: &Path| {
+        std::fs::rename(from, to)
+            .with_context(|| format!("não foi possível mover para {}", to.display()))
+    };
+    if let [file] = files {
+        let wanted = http::sanitize_file_name(&format!("{title}.{}", ext(file)));
+        let target = fileio::unique_path_with(dir, &wanted, reserved);
+        rename(file, &target)?;
+        return Ok(target);
+    }
+    let target = fileio::unique_dir_with(dir, &http::sanitize_file_name(title), reserved);
+    let name = file_name_of(&target);
+    // Montada na pasta de trabalho, aparece no destino de uma vez.
+    let ready = work.join("pronto");
+    tools::remove_dir(&ready)?;
+    std::fs::create_dir_all(&ready)
+        .with_context(|| format!("não foi possível criar {}", ready.display()))?;
+    for (n, file) in (1..).zip(files) {
+        rename(file, &ready.join(format!("{name}-{n}.{}", ext(file))))?;
+    }
+    rename(&ready, &target)?;
+    Ok(target)
+}
+
+/// Apaga a pasta de um post, mas não o que o usuário tenha posto nela.
+fn remove_post(dir: &Path) -> std::io::Result<()> {
+    let prefix = format!("{}-", file_name_of(dir));
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let ours = entry.file_name().to_string_lossy().starts_with(&prefix);
+        if ours && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    if std::fs::read_dir(dir)?.next().is_none() {
+        std::fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// Arquivos de um download pronto: ele mesmo ou, num post, os da pasta.
+fn files_in(path: PathBuf) -> std::io::Result<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return Ok(vec![path]);
+    }
+    std::fs::read_dir(path)?.map(|e| Ok(e?.path())).collect()
 }
 
 async fn create_dir(dir: &str) -> Result<PathBuf> {
@@ -2396,17 +2514,19 @@ async fn finalize(inner: &Inner, row: &DownloadRow) -> Result<()> {
 /// antivírus) apagou o arquivo; sem a marca, o download continua válido.
 async fn mark_file(row: &DownloadRow, path: PathBuf) -> Result<()> {
     let (url, referrer) = (row.url.clone(), row.referrer.clone());
-    tokio::task::spawn_blocking(
-        move || match mark::apply(&path, &url, referrer.as_deref()) {
-            Ok(()) => Ok(()),
-            Err(mark::Error::Blocked(why)) => bail!("{why}"),
-            // Ex.: pendrive FAT32 não tem streams alternativos.
-            Err(mark::Error::Io(e)) => {
-                warn!("não foi possível gravar o Mark-of-the-Web: {e}");
-                Ok(())
+    tokio::task::spawn_blocking(move || {
+        for file in files_in(path)? {
+            match mark::apply(&file, &url, referrer.as_deref()) {
+                Ok(()) => {}
+                Err(mark::Error::Blocked(why)) => bail!("{why}"),
+                // Ex.: pendrive FAT32 não tem streams alternativos.
+                Err(mark::Error::Io(e)) => {
+                    warn!("não foi possível gravar o Mark-of-the-Web: {e}");
+                }
             }
-        },
-    )
+        }
+        Ok(())
+    })
     .await?
 }
 

@@ -70,7 +70,8 @@ where
 
 /// Linha de detalhes: "Baixando · 12,0 MB de 100,0 MB · 2,5 MB/s · faltam 35s".
 /// `place`: a vez dele na fila, se estiver esperando.
-pub fn detail(d: &DownloadInfo, place: Option<usize>) -> String {
+/// `missing`: concluído, mas o arquivo não está mais na pasta.
+pub fn detail(d: &DownloadInfo, place: Option<usize>, missing: bool) -> String {
     if d.status == DownloadStatus::Failed {
         return format!(
             "Falhou: {}",
@@ -79,6 +80,7 @@ pub fn detail(d: &DownloadInfo, place: Option<usize>) -> String {
     }
     let mut parts = vec![match place {
         Some(n) => format!("{n}º na fila"),
+        None if missing => "Apagado ou movido da pasta".to_owned(),
         None => status(d.status).to_owned(),
     }];
     parts.push(match d.total_size {

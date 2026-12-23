@@ -50,20 +50,29 @@ pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
 /// Como [`unique_path`], mas também evita nomes para os quais `reserved`
 /// devolve `true` (recebe só o nome do arquivo).
 pub fn unique_path_with(dir: &Path, file_name: &str, reserved: impl Fn(&str) -> bool) -> PathBuf {
+    let (stem, ext) = match file_name.rfind('.') {
+        Some(i) if i > 0 => file_name.split_at(i),
+        _ => (file_name, ""),
+    };
+    unique(dir, stem, ext, reserved)
+}
+
+/// Como [`unique_path_with`], para uma pasta: um ponto no nome não é extensão.
+pub fn unique_dir_with(dir: &Path, name: &str, reserved: impl Fn(&str) -> bool) -> PathBuf {
+    unique(dir, name, "", reserved)
+}
+
+fn unique(dir: &Path, stem: &str, ext: &str, reserved: impl Fn(&str) -> bool) -> PathBuf {
     let taken = |p: &Path| {
         p.exists()
             || part_path(p).exists()
             || p.file_name()
                 .is_some_and(|n| reserved(&n.to_string_lossy()))
     };
-    let first = dir.join(file_name);
+    let first = dir.join(format!("{stem}{ext}"));
     if !taken(&first) {
         return first;
     }
-    let (stem, ext) = match file_name.rfind('.') {
-        Some(i) if i > 0 => (&file_name[..i], &file_name[i..]),
-        _ => (file_name, ""),
-    };
     (1..)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
         .find(|p| !taken(p))

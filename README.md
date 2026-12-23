@@ -64,12 +64,14 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 | Verificação com o Microsoft Defender: automática ao concluir (opcional) ou avulsa, com o resultado na lista | ✅ |
 | Janela básica (Slint), com "Abrir" e "Abrir pasta" nos downloads concluídos | ✅ |
 | Busca na lista (lupa ou Ctrl+F): por nome, site, data ou mês, mesmo com milhares de downloads | ✅ |
+| Arquivo apagado da pasta aparece riscado na lista, com a opção de remover | ✅ |
 | Ícone na bandeja (abrir janela, pausar/retomar tudo, sair; iniciar com o Windows opcional) | ✅ |
 | Captura pelo navegador: extensão para Chrome, Edge, Brave e Firefox (MV3 + native messaging), sem hooks nem DLL | ✅ |
 | Área de transferência: link de arquivo ou de vídeo copiado é oferecido na janela (sem polling; liga/desliga) | ✅ |
 | Instalador por usuário, sem administrador, com atualização por cima e desinstalação limpa | ✅ |
 | Atualização pela janela, com a assinatura do instalador conferida (nada é baixado sem o clique) | ✅ |
 | Vídeos com o `yt-dlp` (programa externo): qualidade padrão ou escolhida ao adicionar, só áudio em MP3 | ✅ |
+| Fotos de posts do Instagram, Facebook, X, TikTok e Pinterest (post com vários itens vira uma pasta) | ✅ |
 
 ### Planejado (v0.2+)
 
@@ -431,11 +433,20 @@ ser pausado e retomado.
 - **Nome do arquivo**: o título do vídeo. Nas redes sociais, onde o título é a legenda do post, vale
   `rede-autor-id`, como `instagram-nosense.toons-ABC123.mp4`; se a rede não informar o autor, `rede-id`.
   Do autor ficam só letras latinas, números, `.`, `_` e `-`; emojis e outros alfabetos saem.
-- **Redes sociais**: só vídeos, de posts públicos. Um post do Instagram, do X ou do Pinterest que só tem
-  fotos termina com o aviso de que não há vídeo; num post com vários, baixa o primeiro. No TikTok, o yt-dlp
+- **Redes sociais**: só posts públicos. Do Instagram (posts), do Facebook, do X, do TikTok e do Pinterest vêm também as
+  **fotos**, no maior tamanho que a rede informa. Um post com um só item vira um arquivo; com vários, uma
+  pasta `rede-autor-id` com `rede-autor-id-1.jpg`, `rede-autor-id-2.mp4`..., que é um item só na lista.
+  Excluir com os arquivos apaga só o que o Rusc pôs nessa pasta. Se faltar algum item, o download falha em
+  vez de entregar o post incompleto. **Só áudio (MP3)** ignora as fotos. Nas regras
+  automáticas, um post conta como **Vídeos**, mesmo que só tenha fotos. No TikTok, o yt-dlp
   dá preferência à versão sem marca d'água, quando a rede a oferece. O Rusc não apaga marcas gravadas na
-  imagem. Threads e Kwai não são suportados pelo yt-dlp. Respeite os direitos de quem publicou e as regras
+  imagem. As fotos não precisam de outro programa: o yt-dlp consulta a rede e o Rusc baixa as imagens
+  (no Facebook, o próprio Rusc lê a página do post).
+  Threads e Kwai não são suportados pelo yt-dlp. Respeite os direitos de quem publicou e as regras
   de cada rede.
+- **Fotos do Facebook**: sem login, o Facebook às vezes nega o tamanho original, e a foto vem reduzida (cerca de
+  600 pixels). Outras vezes só entrega a prévia do link: aí vem uma foto só, mesmo que o post tenha mais. Se ele
+  exigir login para o post, o download falha com um aviso.
 - **Qualidade padrão dos vídeos** (nas configurações): melhor, até 1080p (de fábrica), 720p, 480p ou só áudio.
   Nos limites de resolução o Rusc prefere H.264 + AAC em MP4, que tocam em qualquer programa do
   Windows; em "melhor" vale a escolha do yt-dlp.
@@ -460,7 +471,7 @@ ser pausado e retomado.
 - **RAM**: o yt-dlp e o ffmpeg são processos separados que só existem enquanto baixam. Num
   *Job Object*, eles terminam junto com a pausa, a remoção ou o próprio núcleo.
 - Os arquivos parciais ficam em `.rusc-video-<id>`, dentro da pasta de destino, e a pasta some no fim.
-- **Limitações**: um link baixa um vídeo só (listas ainda não); sem transmissões ao vivo; sem vídeos
+- **Limitações**: fora dos posts de redes sociais, um link baixa um vídeo só (listas ainda não); sem transmissões ao vivo; sem vídeos
   que exigem login. O limite de velocidade vale por vídeo, à parte dos outros downloads, e uma
   mudança nele só chega ao vídeo quando ele é retomado.
 
@@ -520,8 +531,8 @@ barra de tarefas.
   download: compactados (`zip`, `rar`, `7z`, `tar`, `gz`...), programas (`exe`, `msi`, `msix`,
   `apk`, `dmg`, `deb`...), imagens de disco (`iso`, `img`, `vhd`...), vídeo (`mp4`, `mkv`,
   `webm`...), áudio (`mp3`, `flac`, `m4a`...) e documentos (`pdf`, `epub`, `docx`, `xlsx`...).
-  Páginas e imagens ficam de fora. Posts do Instagram, do X e do Pinterest são sempre oferecidos, porque
-  pelo link não dá para saber se têm vídeo. Lista completa em
+  Páginas e imagens ficam de fora. Posts do Instagram, do Facebook, do X e do Pinterest são sempre oferecidos, porque
+  pelo link não dá para saber o que têm. Lista completa em
   [`crates/rusc-core/src/clipboard.rs`](crates/rusc-core/src/clipboard.rs).
 - O mesmo link não é oferecido de novo (o núcleo lembra os últimos 64 oferecidos) nem quando
   já está na lista de downloads.
@@ -546,6 +557,10 @@ um deles para ver o nome:
   falha: cole o link novo no campo de cima antes de clicar) e **Remover da lista**.
 - Concluídos: **Abrir** (no programa padrão), **Abrir pasta** (Explorer com o arquivo selecionado)
   e **Remover da lista**.
+- Concluídos cujo arquivo foi **apagado, movido ou renomeado** fora do Rusc: o nome aparece riscado,
+  com "Apagado ou movido da pasta", e só resta **Remover da lista**. A janela confere as pastas a cada
+  2 segundos enquanto está aberta (e não minimizada). Se o arquivo voltar, a linha volta ao normal.
+  Pendrive desconectado ou pasta de rede fora do ar não contam como apagado.
 
 Nome comprido é cortado com reticências; passe o mouse para ver o nome inteiro. Avisos e erros
 aparecem no rodapé, no lugar do resumo da fila, e somem quando a próxima ação dá certo ou após

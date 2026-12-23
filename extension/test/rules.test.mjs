@@ -80,14 +80,18 @@ test("páginas de vídeo não vão para o Rusc", () => {
     "https://www.instagram.com/reel/abc/", "https://www.facebook.com/watch?v=1",
     "https://www.facebook.com/share/v/abc/", "https://www.instagram.com/reels/abc/",
     "https://www.instagram.com/p/abc/", "https://www.instagram.com/a/reel/abc/", "https://vt.tiktok.com/abc/",
-    "https://www.tiktok.com/t/abc/", "https://x.com/a/status/1", "https://mobile.twitter.com/a/status/1/video/1",
+    "https://www.tiktok.com/t/abc/", "https://www.tiktok.com/@a/photo/1", "https://x.com/a/status/1", "https://mobile.twitter.com/a/status/1/video/1",
     "https://br.pinterest.com/pin/1/", "https://pinterest.com.mx/pin/1/", "https://pin.it/abc",
+    "https://www.facebook.com/share/p/abc/", "https://www.facebook.com/share/abc/", "https://www.facebook.com/a/posts/pfbid0a",
+    "https://www.facebook.com/groups/1/posts/2/", "https://m.facebook.com/story.php?story_fbid=1&id=2",
+    "https://www.facebook.com/photo/?fbid=1", "https://www.facebook.com/a/photos/a.1/2/",
   ]) assert.equal(isVideoPage(url), true, url);
   for (const url of [
     "https://www.youtube.com/", "https://www.youtube.com/watch", "https://vimeo.com/sobre",
     "https://ex.com/video.mp4", "https://notyoutube.com/watch?v=abc", "inválida",
     "https://x.com/a", "https://www.instagram.com/a/", "https://www.instagram.com/reels/audio/1/",
-    "https://pinterest.exemplo.com/pin/1/", "https://notpinterest.com/pin/1/", "https://www.facebook.com/share/p/abc/",
+    "https://pinterest.exemplo.com/pin/1/", "https://notpinterest.com/pin/1/", "https://www.facebook.com/alguem",
+    "https://www.facebook.com/alguem/photos",
   ]) assert.equal(isVideoPage(url), false, url);
 });
 
