@@ -35,8 +35,13 @@ O que o instalador faz:
   o Windows e o registro nos navegadores, e pergunta se deve apagar também a lista, as configurações,
   os plugins e os componentes de vídeo. Os arquivos que você baixou nunca são apagados.
 
-A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `extension` do programa, e
-é ativada à mão uma vez (veja [Ativar a extensão](#ativar-a-extensão)).
+Para o Rusc capturar os downloads do navegador, instale também a extensão:
+
+- **Chrome e Brave**: [Chrome Web Store](https://chromewebstore.google.com/detail/rusc-downloader/nolnkpgjmjgjnlchkjglelpeffgcedak)
+- **Edge**: [Complementos do Edge](https://microsoftedge.microsoft.com/addons/detail/lpmcfpcfpfgjfpclnpebcanplohmamfk)
+- **Firefox**: [Firefox Add-ons](https://addons.mozilla.org/addon/rusc-downloader/)
+
+Os detalhes estão em [Instalar a extensão](#instalar-a-extensão).
 
 ## Objetivos
 
@@ -75,7 +80,6 @@ A extensão do navegador ainda não está nas lojas: ela vai junto, na pasta `ex
 
 ### Planejado (v0.2+)
 
-- Publicação da extensão nas lojas (no Firefox, é o que falta para ela ficar instalada de vez)
 - Vídeos: listas de reprodução inteiras e sites que exigem login
 - Assinatura digital do Windows no instalador (para o SmartScreen)
 
@@ -417,7 +421,8 @@ Rusc** desliga a procura automática.
 Quem usa o zip ou o Scoop recebe só o aviso, com **Abrir página**: o instalador criaria uma segunda
 cópia. No Scoop, feche o Rusc na bandeja e use `scoop update rusc-downloader`.
 
-Depois de atualizar, recarregue a extensão no navegador (veja [Ativar a extensão](#ativar-a-extensão)).
+A extensão instalada pela loja é atualizada pelo próprio navegador. Se você a carregou pela pasta,
+recarregue-a depois de atualizar o Rusc (veja [Carregar pela pasta](#carregar-pela-pasta)).
 
 ### Vídeos (yt-dlp)
 
@@ -653,9 +658,26 @@ Recursos:
   Rusc; para eles, segure a tecla de pular ou ponha o site na lista de ignorados.
 - Os cookies ficam só no banco local (`rusc.db`) e são apagados quando o download termina.
 
-### Ativar a extensão
+### Instalar a extensão
 
-O instalador já registra o `rusc-host.exe` nos navegadores. Falta carregar a extensão, uma vez só:
+O instalador do Rusc já registra o `rusc-host.exe` nos navegadores. Falta a extensão, uma vez só:
+
+- **Chrome e Brave**: abra a página do Rusc na [Chrome Web Store](https://chromewebstore.google.com/detail/rusc-downloader/nolnkpgjmjgjnlchkjglelpeffgcedak)
+  e clique em **Usar no Chrome** (no Brave, o botão equivalente).
+- **Edge**: abra a página do Rusc nos [Complementos do Edge](https://microsoftedge.microsoft.com/addons/detail/lpmcfpcfpfgjfpclnpebcanplohmamfk)
+  e clique em **Obter**.
+- **Firefox**: abra a página do Rusc no [Firefox Add-ons](https://addons.mozilla.org/addon/rusc-downloader/) e clique
+  em **Adicionar ao Firefox**.
+
+Depois clique no ícone da extensão: deve aparecer **Conectado ao Rusc**. Se aparecer **Rusc indisponível**,
+atualize o Rusc: a extensão das lojas precisa da 0.3.0 ou mais nova (no Edge, da 0.3.1).
+
+Se você já usava a extensão carregada pela pasta, remova-a antes: as duas juntas capturariam o mesmo download.
+
+### Carregar pela pasta
+
+Só é preciso para testar mudanças no código ou para não usar as lojas. A extensão vai junto, na pasta
+`extension` do programa (no Firefox, veja [Testar no Firefox](#testar-no-firefox)):
 
 1. Abra a página de extensões e ligue o modo do desenvolvedor:
    - **Chrome**: `chrome://extensions`, **Modo do desenvolvedor** (canto superior direito).
@@ -694,7 +716,7 @@ do `manifest.json`); o da Chrome Web Store é
    Rode de novo se mover a pasta. Para desfazer: `rusc-host.exe --uninstall`.
    Só um registro vale por vez: instalar o Rusc faz o navegador voltar a usar a versão instalada.
 
-3. Carregue a pasta `extension` do repositório, como em [Ativar a extensão](#ativar-a-extensão).
+3. Carregue a pasta `extension` do repositório, como em [Carregar pela pasta](#carregar-pela-pasta).
 
 4. Teste:
    - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.5.0** (se o núcleo estava
@@ -710,8 +732,8 @@ extensão para ver o console. Testes das regras: `node --test extension/test/rul
 
 ### Publicar na Chrome Web Store
 
-Só o dono do projeto precisa disto. A loja atende Chrome, Brave e Edge (no Edge, o usuário permite antes as
-extensões de outras lojas).
+Só o dono do projeto precisa disto. A loja atende Chrome e Brave; o Edge tem a
+[loja dele](#publicar-na-loja-do-edge).
 
 1. Gere o pacote com o `installer\build.ps1`: ele sai em
    `dist\chrome\rusc-downloader-<versão>-chrome-edge.zip`, sem o campo `key` do `manifest.json` (é a loja que
@@ -721,10 +743,9 @@ extensões de outras lojas).
    do pacote.
 3. Publique antes o Rusc 0.3.0 ou mais novo: com a 0.2.0, a extensão da loja aparece como desconectada.
 4. Preencha o formulário com os textos de [`assets/loja/chrome.md`](assets/loja/chrome.md) e envie para revisão.
-   Cada envio seguinte precisa de um número de versão maior.
 
-Quem usava a extensão carregada pela pasta deve removê-la ao instalar a da loja: as duas juntas capturariam o
-mesmo download.
+Para atualizar a extensão já publicada: na aba **Pacote** do item, envie o zip novo, com um número de versão
+maior, e mande para revisão. A versão anterior continua na loja até a nova ser aprovada.
 
 ### Publicar na loja do Edge
 
@@ -732,6 +753,10 @@ O zip é o mesmo do Chrome: envie-o no [Partner Center](https://partner.microsof
 O formulário aceita os mesmos textos de [`assets/loja/chrome.md`](assets/loja/chrome.md). O ID lá é outro
 (**CRX ID** `lpmcfpcfpfgjfpclnpebcanplohmamfk`), autorizado no `rusc-host` a partir da 0.3.1: publique antes essa
 versão do Rusc, ou uma mais nova.
+
+Para atualizar a extensão já publicada, envie o zip novo, com um número de versão maior, e clique em **Publish**.
+Para trocar o pacote durante a análise, use antes **Cancel submission** na visão geral da extensão: a análise
+recomeça.
 
 A loja só oferece a página nos idiomas que o pacote declara, nas pastas de `extension/_locales` (português e
 inglês). Hoje elas traduzem só a descrição curta; a interface da extensão é em português.
@@ -755,8 +780,8 @@ o envio ao Rusc são os mesmos. O que muda:
 
 ### Testar no Firefox
 
-O Firefox comum só instala de vez extensões assinadas pela Mozilla. Enquanto a do Rusc não está na loja,
-ela pode ser carregada até o Firefox ser fechado:
+Para usar no dia a dia, [instale pela loja](#instalar-a-extensão). O Firefox comum só instala de vez extensões
+assinadas pela Mozilla; para testar mudanças no código, a pasta pode ser carregada até o Firefox ser fechado:
 
 1. Registre o host. O instalador faz isso a partir da 0.3.0; pelo código, compile e
    rode `.\target\release\rusc-host.exe --install`.
@@ -771,9 +796,10 @@ O console fica no botão **Inspecionar**, na mesma página.
 Só o dono do projeto precisa disto, com uma conta em [addons.mozilla.org](https://addons.mozilla.org/developers/):
 
 1. Gere o pacote com o `installer\build.ps1`: ele sai em `dist\firefox\rusc-downloader-<versão>-firefox.zip`.
-2. No painel da Mozilla, envie esse zip como extensão **listada** (*On this site*): a instalação passa a
-   ser um clique e o Firefox atualiza a extensão sozinho. A Mozilla recusa versão repetida, então cada
-   envio precisa de um número novo.
+2. No painel da Mozilla, abra o **Rusc Downloader** e envie esse zip como versão nova da extensão já publicada
+   (não como extensão nova). A Mozilla recusa versão repetida, mesmo a que foi
+   excluída, então cada envio precisa de um número maior.
+   Depois da publicação, o Firefox atualiza a extensão sozinho.
 3. Quando perguntarem pelo código-fonte, responda que não há código gerado nem minificado.
 
 O ID `rusc-downloader@bacurovisk.github.io`, no `manifest.json`, é o que o `rusc-host` autoriza: não o
