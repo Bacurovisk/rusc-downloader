@@ -1,6 +1,7 @@
 //! Versão nova do próprio Rusc: a faixa e a linha das configurações.
 
 use crate::{MainWindow, format, video};
+use rusc_i18n::t;
 use rusc_ipc::{AppUpdate, UpdateCheck};
 use std::cell::RefCell;
 
@@ -30,7 +31,7 @@ pub fn forget_dismissal(w: &MainWindow) {
     refresh(w);
 }
 
-fn refresh(w: &MainWindow) {
+pub fn refresh(w: &MainWindow) {
     LAST.with_borrow(|u| {
         let (title, detail) = texts(u);
         w.set_app_title(title.into());
@@ -48,42 +49,43 @@ fn refresh(w: &MainWindow) {
 /// Configurações: versão em uso e resultado da última verificação.
 fn version_text(u: &AppUpdate) -> String {
     let state = match (u.check, &u.latest) {
-        (UpdateCheck::Checking, _) => "procurando atualizações...".to_owned(),
-        (UpdateCheck::Failed, _) => "não foi possível verificar".to_owned(),
-        (_, Some(v)) => format!("há a {v}"),
-        (UpdateCheck::Done, None) => "versão mais recente".to_owned(),
-        (UpdateCheck::Never, None) => return format!("versão {}", u.current),
+        (UpdateCheck::Checking, _) => t!("procurando atualizações..."),
+        (UpdateCheck::Failed, _) => t!("não foi possível verificar"),
+        (_, Some(v)) => t!("há a {version}", version = v),
+        (UpdateCheck::Done, None) => t!("versão mais recente"),
+        (UpdateCheck::Never, None) => return t!("versão {version}", version = u.current),
     };
-    format!("versão {} · {state}", u.current)
+    t!("versão {version} · {state}", version = u.current, state)
 }
 
 /// Título e detalhe da faixa.
 fn texts(u: &AppUpdate) -> (String, String) {
     if let Some(p) = &u.installing {
         let detail = if p.total == 0 {
-            "Conectando ao GitHub...".to_owned()
+            t!("Conectando ao GitHub...")
         } else if p.downloaded >= p.total {
-            "Abrindo o instalador; o Rusc fecha e volta sozinho".to_owned()
+            t!("Abrindo o instalador; o Rusc fecha e volta sozinho")
         } else {
-            format!(
-                "{} de {}",
-                format::bytes(p.downloaded),
-                format::bytes(p.total)
+            t!(
+                "{done} de {total}",
+                done = format::bytes(p.downloaded),
+                total = format::bytes(p.total)
             )
         };
-        return (format!("Baixando o {}", p.name), detail);
+        return (t!("Baixando o {name}", name = p.name), detail);
     }
     let latest = u.latest.as_deref().unwrap_or_default();
-    let title = format!(
-        "Versão nova: Rusc Downloader {latest} (você tem a {})",
-        u.current
+    let title = t!(
+        "Versão nova: Rusc Downloader {latest} (você tem a {current})",
+        latest,
+        current = u.current
     );
     let detail = match &u.error {
-        Some(e) => format!("Não deu certo: {e}"),
+        Some(e) => t!("Não deu certo: {e}", e),
         None if u.can_install => {
-            "O Rusc salva o progresso dos downloads, fecha, é atualizado e volta sozinho".to_owned()
+            t!("O Rusc salva o progresso dos downloads, fecha, é atualizado e volta sozinho")
         }
-        None => "Baixe o zip novo na página ou, no Scoop, use: scoop update rusc-downloader".into(),
+        None => t!("Baixe o zip novo na página ou, no Scoop, use: scoop update rusc-downloader"),
     };
     (title, detail)
 }

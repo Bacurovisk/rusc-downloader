@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rusc-ipc", "crates/rusc-core", "crates/rusc-ui", "crates/rusc-host", "crates/rusc-plugin"]
+members = ["crates/rusc-i18n", "crates/rusc-ipc", "crates/rusc-core", "crates/rusc-ui", "crates/rusc-host", "crates/rusc-plugin"]
 
 [workspace.package]
 version = "0.5.0"
@@ -11,6 +11,7 @@ repository = "https://github.com/Bacurovisk/rusc-downloader"
 authors = ["Rusc Downloader contributors"]
 
 [workspace.dependencies]
+rusc-i18n = { path = "crates/rusc-i18n" }
 rusc-ipc = { path = "crates/rusc-ipc" }
 rusc-core = { path = "crates/rusc-core" }
 anyhow = "1"

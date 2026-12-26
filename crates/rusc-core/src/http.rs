@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use percent_encoding::percent_decode_str;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
+use rusc_i18n::t;
 use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("RuscDownloader/", env!("CARGO_PKG_VERSION"));
@@ -20,7 +21,7 @@ pub fn build_client() -> Result<Client> {
         .read_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
-        .context("falha ao criar o cliente HTTP")
+        .with_context(|| t!("falha ao criar o cliente HTTP"))
 }
 
 /// Cliente que devolve o redirecionamento em vez de segui-lo.
@@ -31,7 +32,7 @@ pub fn build_no_redirect_client() -> Result<Client> {
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .context("falha ao criar o cliente HTTP")
+        .with_context(|| t!("falha ao criar o cliente HTTP"))
 }
 
 /// De onde o download veio: cabeçalhos copiados do navegador para que o
@@ -76,7 +77,7 @@ pub struct Probe {
 /// que muitos servidores tratam de forma diferente). O corpo não é lido.
 pub async fn probe(client: &Client, url: &str, origin: &Origin) -> Result<Probe> {
     let req = origin.apply(client.get(url).header(header::RANGE, "bytes=0-0"));
-    let resp = req.send().await.context("falha ao conectar")?;
+    let resp = req.send().await.with_context(|| t!("falha ao conectar"))?;
     let status = resp.status();
     if !(status.is_success()) {
         bail!("{}", describe_status(status));
@@ -114,13 +115,15 @@ fn header_string(h: &HeaderMap<HeaderValue>, name: header::HeaderName) -> Option
 /// Mensagem amigável para códigos de erro HTTP.
 pub fn describe_status(status: StatusCode) -> String {
     match status.as_u16() {
-        401 | 403 => format!(
-            "acesso negado pelo servidor ({status}); o link pode ter expirado — use \"Atualizar link\""
+        401 | 403 => t!(
+            "acesso negado pelo servidor ({status}); o link pode ter expirado — use \"Atualizar link\"",
+            status
         ),
-        404 | 410 => format!(
-            "arquivo não encontrado ({status}); o link pode ter expirado — use \"Atualizar link\""
+        404 | 410 => t!(
+            "arquivo não encontrado ({status}); o link pode ter expirado — use \"Atualizar link\"",
+            status
         ),
-        _ => format!("o servidor respondeu {status}"),
+        _ => t!("o servidor respondeu {status}", status),
     }
 }
 

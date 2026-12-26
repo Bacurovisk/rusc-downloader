@@ -14,7 +14,10 @@ pub fn run(action: FinishAction) -> Result<()> {
     }
     #[cfg(not(windows))]
     {
-        anyhow::bail!("{action:?} só funciona no Windows")
+        anyhow::bail!(rusc_i18n::t!(
+            "{action} só funciona no Windows",
+            action = format!("{action:?}")
+        ))
     }
 }
 
@@ -22,6 +25,7 @@ pub fn run(action: FinishAction) -> Result<()> {
 #[allow(unsafe_code)]
 mod windows {
     use anyhow::{Context, Result, bail};
+    use rusc_i18n::t;
     use rusc_ipc::FinishAction;
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -45,7 +49,7 @@ mod windows {
         if action == FinishAction::Nothing {
             return Ok(());
         }
-        allow_shutdown().context("o Windows não deu permissão")?;
+        allow_shutdown().with_context(|| t!("o Windows não deu permissão"))?;
         match action {
             FinishAction::Nothing => Ok(()),
             FinishAction::Sleep if modern_standby() => turn_display_off(),
@@ -53,7 +57,7 @@ mod windows {
             FinishAction::Hibernate => {
                 // SAFETY: função sem argumentos.
                 if !unsafe { IsPwrHibernateAllowed() } {
-                    bail!("a hibernação está desativada neste PC");
+                    bail!(t!("a hibernação está desativada neste PC"));
                 }
                 suspend(true)
             }

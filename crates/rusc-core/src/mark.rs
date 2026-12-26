@@ -6,6 +6,7 @@
 //! `Zone.Identifier` e entrega o arquivo ao antivírus registrado. Se ela não
 //! estiver disponível, gravamos o fluxo diretamente.
 
+use rusc_i18n::t;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -76,11 +77,14 @@ fn write_stream(path: &Path, source: Option<&str>, referrer: Option<&str>) -> Re
 fn blocked_reason(hresult: i32) -> String {
     match hresult as u32 {
         // INET_E_SECURITY_PROBLEM
-        0x800C_000E => "o Windows bloqueou o arquivo pela política de segurança".to_owned(),
+        0x800C_000E => t!("o Windows bloqueou o arquivo pela política de segurança"),
         // E_FAIL
-        0x8000_4005 => "o antivírus encontrou uma ameaça e removeu o arquivo".to_owned(),
+        0x8000_4005 => t!("o antivírus encontrou uma ameaça e removeu o arquivo"),
         code => {
-            format!("o arquivo foi removido na verificação de segurança do Windows (0x{code:08X})")
+            t!(
+                "o arquivo foi removido na verificação de segurança do Windows (0x{code})",
+                code = format!("{code:08X}")
+            )
         }
     }
 }

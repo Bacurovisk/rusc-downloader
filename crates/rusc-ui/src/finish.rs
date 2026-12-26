@@ -1,19 +1,33 @@
 //! Ação ao terminar uma fila: a faixa com a contagem regressiva ou o erro.
 
-use crate::MainWindow;
+use crate::{MainWindow, queues::queue_name};
+use rusc_i18n::t;
 use rusc_ipc::{FinishAction, FinishInfo};
+use std::cell::RefCell;
 
 /// "desligar o PC". Mesma ordem de [`FinishAction::ALL`] no painel da fila.
-pub fn verb(a: FinishAction) -> &'static str {
+pub fn verb(a: FinishAction) -> String {
     match a {
-        FinishAction::Nothing => "não fazer nada",
-        FinishAction::Sleep => "suspender o PC",
-        FinishAction::Hibernate => "hibernar o PC",
-        FinishAction::Shutdown => "desligar o PC",
+        FinishAction::Nothing => t!("não fazer nada"),
+        FinishAction::Sleep => t!("suspender o PC"),
+        FinishAction::Hibernate => t!("hibernar o PC"),
+        FinishAction::Shutdown => t!("desligar o PC"),
     }
 }
 
+thread_local! {
+    /// Última situação recebida do núcleo.
+    static LAST: RefCell<FinishInfo> = RefCell::default();
+}
+
+/// O idioma mudou.
+pub fn refresh(w: &MainWindow) {
+    let last = LAST.with_borrow(Clone::clone);
+    set(w, &last);
+}
+
 pub fn set(w: &MainWindow, f: &FinishInfo) {
+    LAST.set(f.clone());
     let was_counting = w.get_finish_counting();
     let counting = f.countdown.is_some();
     let (title, detail) = texts(f);
@@ -45,19 +59,24 @@ fn keep_on_top(w: &MainWindow, on: bool) {
 fn texts(f: &FinishInfo) -> (String, String) {
     if let Some(c) = &f.countdown {
         let action = match c.action {
-            FinishAction::Nothing => "nada muda",
-            FinishAction::Sleep => "o PC vai ser suspenso",
-            FinishAction::Hibernate => "o PC vai hibernar",
-            FinishAction::Shutdown => "o PC vai desligar",
+            FinishAction::Nothing => t!("nada muda"),
+            FinishAction::Sleep => t!("o PC vai ser suspenso"),
+            FinishAction::Hibernate => t!("o PC vai hibernar"),
+            FinishAction::Shutdown => t!("o PC vai desligar"),
         };
         return (
-            format!("Fila \"{}\" terminou: {action} em {} s", c.queue, c.seconds),
-            "Salve o que estiver aberto ou cancele. Fechar esta janela também cancela.".to_owned(),
+            t!(
+                "Fila \"{queue}\" terminou: {action} em {seconds} s",
+                queue = queue_name(c.queue_id, &c.queue),
+                action,
+                seconds = c.seconds
+            ),
+            t!("Salve o que estiver aberto ou cancele. Fechar esta janela também cancela."),
         );
     }
     match &f.error {
         Some((action, reason)) => (
-            format!("Não foi possível {}", verb(*action)),
+            t!("Não foi possível {action}", action = verb(*action)),
             reason.clone(),
         ),
         None => Default::default(),

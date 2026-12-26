@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html>
 <head>
   <meta charset="utf-8">
   <link rel="stylesheet" href="style.css">
@@ -7,14 +7,14 @@
 </head>
 <body class="popup">
   <header><img src="icons/icon32.png" alt="" width="20" height="20"> Rusc Downloader</header>
-  <label class="row"><input type="checkbox" id="enabled"> Capturar downloads do navegador</label>
-  <p id="status" class="muted">Verificando o Rusc…</p>
+  <label class="row"><input type="checkbox" id="enabled"> <span data-i18n="captureDownloads"></span></label>
+  <p id="status" class="muted" data-i18n="checking"></p>
   <div class="buttons">
-    <button id="open">Abrir o Rusc</button>
-    <button id="skip" title="O próximo download no próximo minuto fica com o navegador">Pular o próximo</button>
+    <button id="open" data-i18n="openRusc"></button>
+    <button id="skip" data-i18n="skipNext" data-i18n-title="skipNextHelp"></button>
   </div>
   <p class="muted small" id="hint"></p>
-  <a href="#" id="options">Regras de captura…</a>
+  <a href="#" id="options" data-i18n="rulesLink"></a>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

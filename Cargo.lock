@@ -4434,6 +4434,7 @@ dependencies = [
  "minisign-verify",
  "percent-encoding",
  "reqwest",
+ "rusc-i18n",
  "rusc-ipc",
  "rusqlite",
  "serde",
@@ -4459,12 +4460,22 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "dirs",
+ "rusc-i18n",
  "rusc-ipc",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
  "winreg",
  "winresource",
+]
+
+[[package]]
+name = "rusc-i18n"
+version = "0.5.0"
+dependencies = [
+ "dirs",
+ "sys-locale",
+ "tempfile",
 ]
 
 [[package]]
@@ -4484,6 +4495,7 @@ dependencies = [
  "mlua",
  "reqwest",
  "rusc-core",
+ "rusc-i18n",
  "rusc-ipc",
  "serde",
  "serde_json",
@@ -4500,11 +4512,13 @@ dependencies = [
  "anyhow",
  "chrono",
  "rfd",
+ "rusc-i18n",
  "rusc-ipc",
  "serde_json",
  "slint",
  "slint-build",
  "tokio",
+ "winreg",
  "winresource",
 ]
 

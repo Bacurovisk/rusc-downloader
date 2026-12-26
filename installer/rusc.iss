@@ -46,16 +46,31 @@ OutputDir={#OutputDir}
 OutputBaseFilename=rusc-downloader-{#Version}-setup-x64
 SetupIconFile={#IconFile}
 WizardStyle=modern
+; Segue o idioma do Windows; nos que não estão aqui, o primeiro da lista.
+ShowLanguageDialog=no
 Compression=lzma2/max
 SolidCompression=yes
 
 [Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+
+[CustomMessages]
+en.Autostart=Start with Windows (tray icon only)
+ptbr.Autostart=Iniciar com o Windows (só o ícone na bandeja)
+en.RegisteringHost=Registering browser capture...
+ptbr.RegisteringHost=Registrando a captura pelo navegador...
+en.BrowserHelp=See how to turn on browser capture
+ptbr.BrowserHelp=Ver como ativar a captura pelo navegador
+en.CannotQuit=Could not close Rusc Downloader, which is running. Right-click its tray icon, choose Exit and try again.
+ptbr.CannotQuit=Não foi possível encerrar o Rusc Downloader que está em execução. Clique com o botão direito no ícone dele na bandeja, escolha Sair e tente de novo.
+en.DeleteData=Also delete the download list, queues, settings, plugins, languages you created and video components?%n%nThe files you downloaded are not deleted.
+ptbr.DeleteData=Apagar também a lista de downloads, as filas, as configurações, os plugins, os idiomas que você criou e os componentes de vídeo?%n%nOs arquivos que você baixou não são apagados.
 
 [Tasks]
 Name: "desktop"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 ; Só na primeira instalação: depois disso quem manda é o menu da bandeja.
-Name: "autostart"; Description: "Iniciar com o Windows (só o ícone na bandeja)"; Flags: unchecked; Check: IsFirstInstall
+Name: "autostart"; Description: "{cm:Autostart}"; Flags: unchecked; Check: IsFirstInstall
 
 [InstallDelete]
 ; A extensão é carregada como pasta: não deixar arquivos de versões antigas.
@@ -77,9 +92,9 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#AppName}"; Val
 Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "{#AppName}"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
-Filename: "{app}\rusc-host.exe"; Parameters: "--install"; StatusMsg: "Registrando a captura pelo navegador..."; Flags: runhidden
+Filename: "{app}\rusc-host.exe"; Parameters: "--install"; StatusMsg: "{cm:RegisteringHost}"; Flags: runhidden
 Filename: "{app}\rusc-core.exe"; Parameters: "--open"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: postinstall nowait skipifsilent
-Filename: "{#RepoUrl}#extens%C3%A3o-do-navegador-chrome-edge-e-brave"; Description: "Ver como ativar a captura pelo navegador"; Flags: postinstall shellexec nowait skipifsilent unchecked
+Filename: "{#RepoUrl}#extens%C3%A3o-do-navegador"; Description: "{cm:BrowserHelp}"; Flags: postinstall shellexec nowait skipifsilent unchecked
 ; Atualização silenciosa (winget ou pela janela do Rusc): volta se estava aberto.
 Filename: "{app}\rusc-core.exe"; Parameters: "{code:RestartParams}"; Flags: nowait; Check: ShouldRestartCore
 
@@ -167,8 +182,7 @@ begin
   Result := '';
   ExtractTemporaryFile('rusc-core.exe');
   if not QuitCore(ExpandConstant('{tmp}\rusc-core.exe'), ExpandConstant('{app}'), CoreWasRunning) then
-    Result := 'Não foi possível encerrar o Rusc Downloader que está em execução. ' +
-      'Clique com o botão direito no ícone dele na bandeja, escolha Sair e tente de novo.';
+    Result := CustomMessage('CannotQuit');
 end;
 
 procedure QuitCoreOrAbort;
@@ -180,8 +194,7 @@ begin
   if FileExists(AppDir + '\rusc-core.exe') and
     not QuitCore(AppDir + '\rusc-core.exe', AppDir, WasRunning) then
   begin
-    SuppressibleMsgBox('Não foi possível encerrar o Rusc Downloader. Clique com o botão direito ' +
-      'no ícone dele na bandeja, escolha Sair e tente de novo.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(CustomMessage('CannotQuit'), mbError, MB_OK, IDOK);
     Abort;
   end;
 end;
@@ -194,6 +207,7 @@ begin
   Dir := ExpandConstant('{localappdata}\{#AppName}');
   DelTree(Dir + '\tools', True, True, True);
   DelTree(Dir + '\plugins', True, True, True);
+  DelTree(Dir + '\languages', True, True, True);
   DelTree(Dir + '\rusc.db*', False, True, False);
   DeleteFile(Dir + '\rusc-core.log');
   RemoveDir(Dir);
@@ -206,8 +220,6 @@ begin
     QuitCoreOrAbort;
   { Sem perguntar (winget, modo silencioso), os dados ficam. }
   if (CurUninstallStep = usPostUninstall) and
-    (SuppressibleMsgBox('Apagar também a lista de downloads, as filas, as configurações, os ' +
-      'plugins e os componentes de vídeo?' + #13#10#13#10 + 'Os arquivos que você baixou não são apagados.',
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
+    (SuppressibleMsgBox(CustomMessage('DeleteData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
     DeleteUserData;
 end;

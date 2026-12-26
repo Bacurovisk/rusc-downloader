@@ -7,6 +7,7 @@
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, Url, header};
+use rusc_i18n::t;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -74,7 +75,7 @@ async fn get(client: &Client, url: &str, browser: bool) -> Result<Page> {
             .header("Sec-Fetch-Mode", "navigate")
             .header("Sec-Fetch-Site", "none");
     }
-    let mut resp = req.send().await.context("falha ao conectar")?;
+    let mut resp = req.send().await.with_context(|| t!("falha ao conectar"))?;
     if !resp.status().is_success() {
         bail!("{}", http::describe_status(resp.status()));
     }
@@ -83,13 +84,13 @@ async fn get(client: &Client, url: &str, browser: bool) -> Result<Page> {
         .iter()
         .any(|p| url.path().starts_with(p))
     {
-        bail!("o Facebook exige login para este post");
+        bail!(t!("o Facebook exige login para este post"));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.context("a conexão caiu")? {
+    while let Some(chunk) = resp.chunk().await.with_context(|| t!("a conexão caiu"))? {
         body.extend_from_slice(&chunk);
         if body.len() > MAX_PAGE {
-            bail!("a página do post é grande demais");
+            bail!(t!("a página do post é grande demais"));
         }
     }
     let html = String::from_utf8_lossy(&body).into_owned();
@@ -131,7 +132,9 @@ async fn collect(client: &Client, root: &str, album: Album, post: &mut Post) -> 
         let original = data.iter().find_map(|j| photo_image(j, &id));
         let photo: Photo = original.into_iter().chain(shown).collect();
         if photo.is_empty() {
-            bail!("o Facebook não mostrou uma das fotos deste post sem login");
+            bail!(t!(
+                "o Facebook não mostrou uma das fotos deste post sem login"
+            ));
         }
         post.photos.push(photo);
         if n == list.len() && list.len() + videos < count {
@@ -143,7 +146,11 @@ async fn collect(client: &Client, root: &str, album: Album, post: &mut Post) -> 
     }
     let got = list.len() + videos;
     if got < count {
-        bail!("o Facebook só mostrou {got} dos {count} itens deste post sem login");
+        bail!(t!(
+            "o Facebook só mostrou {got} dos {count} itens deste post sem login",
+            got,
+            count
+        ));
     }
     post.videos = videos;
     Ok(())

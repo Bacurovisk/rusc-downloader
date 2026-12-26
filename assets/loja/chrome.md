@@ -1,7 +1,7 @@
 # Textos para a Chrome Web Store
 
 Para copiar no [painel do desenvolvedor](https://chrome.google.com/webstore/devconsole). O passo a passo está no
-[README](../../README.md#publicar-na-chrome-web-store).
+[guia de desenvolvimento](../../docs/desenvolvimento.md#publicar-na-chrome-web-store).
 
 ## Página da loja
 

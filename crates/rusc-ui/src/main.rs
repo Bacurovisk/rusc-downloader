@@ -10,6 +10,7 @@ slint::include_modules!();
 
 mod finish;
 mod format;
+mod language;
 mod missing;
 mod plugins;
 mod queues;
@@ -19,6 +20,7 @@ mod update;
 mod video;
 
 use queues::View;
+use rusc_i18n::t;
 use rusc_ipc::{
     AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishInfo, MoveTo,
     PROTOCOL_VERSION, PluginInfo, QueueId, QueueInfo, Request, RequestEnvelope, ResponseData, Rule,
@@ -44,6 +46,8 @@ enum UiUpdate {
     Plugins(Vec<PluginInfo>, bool),
     PluginPreview(PluginInfo),
     Status(String),
+    /// Erro: some sozinho do rodapé.
+    Error(String),
     /// Trazer a janela para a frente (pedido do ícone na bandeja).
     Show,
     /// Link copiado para oferecer (URL, nome do arquivo, é vídeo).
@@ -77,6 +81,7 @@ fn limits_request(w: &MainWindow) -> Request {
 
 fn main() -> anyhow::Result<()> {
     let window = MainWindow::new()?;
+    language::init(&window);
     VIEW.with_borrow(|v| {
         window.set_downloads(ModelRc::from(v.model.clone()));
         window.set_queues(ModelRc::from(v.queue_items.clone()));
@@ -147,6 +152,34 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_language_selected(move |index| {
+            if let Some(w) = weak.upgrade() {
+                let _ = tx.send(language::select(&w, index));
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_settings_opened(move || {
+            if let Some(r) = weak.upgrade().and_then(|w| language::settings_opened(&w)) {
+                let _ = tx.send(r);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_new_language(move || {
+            let opened = rusc_i18n::create_template()
+                .and_then(|path| open_with_system(&path.to_string_lossy()));
+            if let Err(e) = opened {
+                show_error(&weak, t!("Erro ao criar o arquivo de idioma: {e}", e));
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
         window.on_set_defender_scan(move |on| {
             let _ = tx.send(Request::SetSettings(SettingsPatch {
                 defender_scan: Some(on),
@@ -201,7 +234,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_open_update_page(move || {
             if let Err(e) = open_with_system(update::PAGE) {
-                show_error(&weak, format!("Erro ao abrir o navegador: {e}"));
+                show_error(&weak, t!("Erro ao abrir o navegador: {e}", e));
             }
         });
     }
@@ -259,12 +292,12 @@ fn main() -> anyhow::Result<()> {
             if url.is_empty() {
                 set_brief_status(
                     &w,
-                    "Cole o novo link no campo de cima e clique em \"Atualizar link\"".into(),
+                    t!("Cole o novo link no campo de cima e clique em \"Atualizar link\""),
                 );
                 return;
             }
             w.set_new_url("".into());
-            w.set_status_text("Verificando o novo link...".into());
+            w.set_status_text(t!("Verificando o novo link...").into());
             let _ = tx.send(Request::RefreshUrl { id: id.into(), url });
         });
     }
@@ -286,7 +319,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_open_file(move |path| {
             if let Err(e) = open_file(path.as_str()) {
-                show_error(&weak, format!("Erro ao abrir o arquivo: {e}"));
+                show_error(&weak, t!("Erro ao abrir o arquivo: {e}", e));
             }
         });
     }
@@ -294,7 +327,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_open_folder(move |path| {
             if let Err(e) = open_folder(path.as_str()) {
-                show_error(&weak, format!("Erro ao abrir a pasta: {e}"));
+                show_error(&weak, t!("Erro ao abrir a pasta: {e}", e));
             }
         });
     }
@@ -336,7 +369,7 @@ fn main() -> anyhow::Result<()> {
             let config = match VIEW.with_borrow(|v| queues::config_of(&form, &v.queues)) {
                 Ok(c) => c,
                 Err(e) => {
-                    set_status(&w, format!("Erro: {e}"));
+                    set_brief_status(&w, t!("Erro: {e}", e));
                     return;
                 }
             };
@@ -552,6 +585,7 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
                     w.set_speed_limit_kib(i32::try_from(s.speed_limit / 1024).unwrap_or(i32::MAX));
                     w.set_max_total(i32::try_from(s.max_total).unwrap_or(0));
                 }
+                language::set(&w, &s.language);
                 w.set_clipboard_monitor(s.clipboard_monitor);
                 w.set_defender_scan(s.defender_scan);
                 w.set_update_check(s.update_check);
@@ -560,7 +594,8 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
                     clear_offer(&w);
                 }
             }
-            UiUpdate::Status(text) => set_status(&w, text),
+            UiUpdate::Status(text) => w.set_status_text(text.into()),
+            UiUpdate::Error(text) => set_brief_status(&w, text),
             UiUpdate::Show => bring_to_front(&w),
             UiUpdate::Offer(url, name, is_video) => {
                 w.set_offer_video(is_video);
@@ -639,7 +674,7 @@ fn to_item(
     missing: bool,
 ) -> DownloadItem {
     let mut detail = if video::is_waiting(d) && !tools_ready {
-        "Na fila · aguardando os componentes de vídeo".to_owned()
+        t!("Na fila · aguardando os componentes de vídeo")
     } else {
         format::detail(d, place, missing)
     };
@@ -657,7 +692,7 @@ fn to_item(
             d.file_name.clone().into()
         },
         detail: detail.into(),
-        date: format::date(d.created_at, &chrono::Local::now()).into(),
+        date: format::date(d.created_at, &chrono::Local::now(), format::date_order()).into(),
         queued: d.status == DownloadStatus::Queued,
         queue_id: i32::try_from(d.queue_id).unwrap_or(1),
         progress: match d.total_size {
@@ -686,15 +721,6 @@ fn file_path(d: &DownloadInfo) -> std::path::PathBuf {
 /// Quanto tempo um erro ou uma dica fica no rodapé.
 const STATUS_TTL: Duration = Duration::from_secs(8);
 
-/// Troca o texto do rodapé. Erros somem sozinhos.
-fn set_status(w: &MainWindow, text: String) {
-    if text.starts_with("Erro") {
-        set_brief_status(w, text);
-    } else {
-        w.set_status_text(text.into());
-    }
-}
-
 /// Texto que some do rodapé depois de [`STATUS_TTL`] (se ninguém tiver
 /// escrito outra coisa por cima).
 fn set_brief_status(w: &MainWindow, text: String) {
@@ -712,7 +738,7 @@ fn set_brief_status(w: &MainWindow, text: String) {
 /// Mostra um erro a partir da própria thread da interface.
 fn show_error(weak: &Weak<MainWindow>, text: String) {
     if let Some(w) = weak.upgrade() {
-        set_status(&w, text);
+        set_brief_status(&w, text);
     }
 }
 
@@ -724,7 +750,7 @@ fn open_file(path: &str) -> std::io::Result<()> {
     if !std::path::Path::new(path).exists() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            "o arquivo não existe mais",
+            t!("o arquivo não existe mais"),
         ));
     }
     open_with_system(path)
@@ -778,14 +804,14 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
                 if !tried_spawn {
                     tried_spawn = true;
                     let msg = match spawn_core() {
-                        Ok(()) => "Iniciando o núcleo...".to_owned(),
-                        Err(e) => format!("Não foi possível iniciar o núcleo: {e}"),
+                        Ok(()) => t!("Iniciando o núcleo..."),
+                        Err(e) => t!("Não foi possível iniciar o núcleo: {e}", e),
                     };
                     apply(&weak, UiUpdate::Status(msg));
                 } else {
                     apply(
                         &weak,
-                        UiUpdate::Status("Sem conexão com o núcleo; tentando de novo...".into()),
+                        UiUpdate::Status(t!("Sem conexão com o núcleo; tentando de novo...")),
                     );
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -867,7 +893,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
         reader_task.abort();
         apply(
             &weak,
-            UiUpdate::Status("Conexão com o núcleo perdida; reconectando...".into()),
+            UiUpdate::Status(t!("Conexão com o núcleo perdida; reconectando...")),
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -876,7 +902,7 @@ async fn ipc_loop(weak: Weak<MainWindow>, mut commands: mpsc::UnboundedReceiver<
 fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
     match msg {
         ServerMessage::Response { error: Some(e), .. } => {
-            apply(weak, UiUpdate::Status(format!("Erro: {e}")))
+            apply(weak, UiUpdate::Error(t!("Erro: {e}", e)))
         }
         ServerMessage::Response { data: Some(d), .. } => {
             // Uma ação deu certo: tira do rodapé o erro (ou o "Verificando...") anterior.

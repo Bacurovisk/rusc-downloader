@@ -108,6 +108,7 @@ fn settings(dir: &Path) -> Settings {
         video_quality: VideoQuality::P1080,
         defender_scan: false,
         update_check: false,
+        language: String::new(),
     }
 }
 

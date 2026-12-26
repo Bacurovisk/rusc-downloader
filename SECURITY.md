@@ -39,9 +39,9 @@ Alguns exemplos:
 ## O que não é falha do Rusc
 
 - O aviso do SmartScreen ao instalar: os executáveis ainda não têm assinatura digital do Windows. O
-  README mostra [como conferir o arquivo](README.md#instalar).
+  README mostra [como conferir o arquivo](README.md#conferir-o-arquivo).
 - Um arquivo malicioso baixado de um site: relate ao site. O que o Rusc faz para ajudar está em
-  [Segurança dos arquivos baixados](README.md#segurança-dos-arquivos-baixados).
+  [Segurança dos arquivos baixados](docs/guia.md#segurança-dos-arquivos-baixados).
 - Falhas no [yt-dlp](https://github.com/yt-dlp/yt-dlp/security), no ffmpeg ou no
   [Deno](https://github.com/denoland/deno/security): relate ao projeto correspondente. Se o problema for a
   forma como o Rusc os usa, relate aqui.

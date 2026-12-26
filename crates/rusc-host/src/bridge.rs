@@ -4,6 +4,7 @@
 //! só confere o pedido, repassa e devolve a resposta correspondente.
 //! Eventos do núcleo (progresso etc.) são descartados: a extensão não precisa.
 
+use rusc_i18n::t;
 use rusc_ipc::{Request, RequestEnvelope, ServerMessage, read_message, write_message};
 use serde_json::Value;
 use std::future::Future;
@@ -27,9 +28,9 @@ fn allowed(req: &Request) -> bool {
 /// Converte a mensagem do navegador em pedido, ou explica por que não dá.
 fn parse(msg: Value) -> Result<RequestEnvelope, String> {
     let env: RequestEnvelope =
-        serde_json::from_value(msg).map_err(|e| format!("pedido inválido: {e}"))?;
+        serde_json::from_value(msg).map_err(|e| t!("pedido inválido: {e}", e))?;
     if !allowed(&env.request) {
-        return Err("método não permitido para a extensão".to_owned());
+        return Err(t!("método não permitido para a extensão"));
     }
     Ok(env)
 }
@@ -57,7 +58,7 @@ where
             None => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "o núcleo fechou a conexão",
+                    t!("o núcleo fechou a conexão"),
                 ));
             }
         }
@@ -90,7 +91,7 @@ where
                 Ok(reply) => reply,
                 Err(e) => {
                     conn = None;
-                    ServerMessage::err(id, format!("o Rusc Downloader não respondeu: {e}"))
+                    ServerMessage::err(id, t!("o Rusc Downloader não respondeu: {e}", e))
                 }
             },
         };
@@ -119,7 +120,7 @@ where
     };
     tokio::time::timeout(REPLY_TIMEOUT, forward(c, env))
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tempo esgotado"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, t!("tempo esgotado")))?
 }
 
 #[cfg(test)]

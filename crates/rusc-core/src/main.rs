@@ -82,6 +82,8 @@ fn main() -> ExitCode {
         }
     };
     init_log(&dir);
+    // O do Windows, até ler as configurações.
+    rusc_i18n::set_language("");
     match run(&dir, open_window) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -112,6 +114,7 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
 
     let store = Store::open(&dir.join("rusc.db"))?;
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
+    rusc_i18n::set_language(&engine.settings().language);
     engine.set_tools(Tools::new(dir.join("tools")));
     engine.set_updater(Updater::new(dir.join("update")));
     engine.set_plugins(dir.join("plugins"), plugins::runner()?, Network::Public)?;
@@ -180,11 +183,23 @@ fn wait_for_shutdown(rt: &Runtime, engine: &Engine, shutdown: &CancellationToken
         engine: engine.clone(),
         shutdown: shutdown.clone(),
     };
-    let result = tray::run(&actions, |quit| {
+    let result = tray::run(&actions, |handle| {
         let shutdown = shutdown.clone();
+        let mut events = engine.subscribe();
         rt.spawn(async move {
-            shutdown.cancelled().await;
-            quit.quit();
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => return handle.quit(),
+                    event = events.recv() => match event {
+                        Ok(rusc_ipc::Event::SettingsChanged { .. }) => handle.refresh(),
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            shutdown.cancelled().await;
+                            return handle.quit();
+                        }
+                        _ => {}
+                    },
+                }
+            }
         });
     });
     match result {

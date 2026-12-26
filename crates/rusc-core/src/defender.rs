@@ -5,6 +5,7 @@
 //! "limpo" de "ameaça" (sem isso, uma ameaça já removida também devolve 0).
 //! Nada é apagado por nós.
 
+use rusc_i18n::{n_, t, tr};
 use rusc_ipc::ScanState;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Quanto ler do fim do registro do `MpCmdRun` (ele só cresce).
 const LOG_TAIL: u64 = 64 * 1024;
 
-const DISABLED: &str = "o Microsoft Defender está desativado neste PC";
+const DISABLED: &str = n_!("o Microsoft Defender está desativado neste PC");
 
 /// O `MpCmdRun.exe` mais novo instalado. As atualizações do Defender ficam em
 /// `ProgramData`; a cópia de `Program Files` é a que veio com o Windows.
@@ -58,15 +59,13 @@ fn newest(platform: &Path) -> Option<PathBuf> {
 
 /// Verifica um arquivo. Nunca falha: o que der errado vira [`ScanState::Failed`].
 pub async fn scan(exe: Option<&Path>, file: &Path) -> ScanState {
-    let failed = |reason: &str| ScanState::Failed {
-        reason: reason.to_owned(),
-    };
+    let failed = |reason: String| ScanState::Failed { reason };
     let Some(exe) = exe else {
-        return failed("o Microsoft Defender não foi encontrado");
+        return failed(t!("o Microsoft Defender não foi encontrado"));
     };
     // Pode ser a pasta de um post com várias fotos.
     if !file.exists() {
-        return failed("o arquivo não está mais na pasta");
+        return failed(t!("o arquivo não está mais na pasta"));
     }
     let mut cmd = proc::command(exe);
     cmd.args(["-Scan", "-ScanType", "3", "-DisableRemediation", "-File"])
@@ -78,8 +77,8 @@ pub async fn scan(exe: Option<&Path>, file: &Path) -> ScanState {
         child.wait_with_output().await
     };
     let output = match tokio::time::timeout(TIMEOUT, output).await {
-        Err(_) => return failed("a verificação demorou demais"),
-        Ok(Err(e)) => return failed(&format!("não foi possível iniciar o Defender: {e}")),
+        Err(_) => return failed(t!("a verificação demorou demais")),
+        Ok(Err(e)) => return failed(t!("não foi possível iniciar o Defender: {e}", e)),
         Ok(Ok(o)) => o,
     };
     // A proteção em tempo real pode agir quando o arquivo é lido.
@@ -99,7 +98,7 @@ pub async fn scan(exe: Option<&Path>, file: &Path) -> ScanState {
     let log = last_run(&std::env::temp_dir().join("MpCmdRun.log"), started).unwrap_or_default();
     warn!("o Defender não verificou o arquivo: {}\n{log}", text.trim());
     if says_disabled(&log) {
-        return failed(DISABLED);
+        return failed(tr(DISABLED));
     }
     state
 }
@@ -137,10 +136,10 @@ fn interpret(code: Option<i32>, text: &str) -> ScanState {
     }
     let reason = match error_code(text) {
         // Serviço parado: em geral, há outro antivírus no lugar.
-        Some(0x8007_06BA | 0x8001_06BA) | Some(0x8007_0422) => DISABLED.to_owned(),
-        Some(hr) => format!("erro 0x{hr:08X} do Defender"),
+        Some(0x8007_06BA | 0x8001_06BA) | Some(0x8007_0422) => tr(DISABLED),
+        Some(hr) => t!("erro 0x{hr} do Defender", hr = format!("{hr:08X}")),
         None if code == Some(2) => return ScanState::Threat { name: None },
-        None => "o Defender terminou com erro".to_owned(),
+        None => t!("o Defender terminou com erro"),
     };
     ScanState::Failed { reason }
 }

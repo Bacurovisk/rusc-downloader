@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+rusc-i18n.workspace = true
 rusc-ipc.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
@@ -16,8 +17,9 @@ chrono.workspace = true
 slint = { workspace = true, features = ["unstable-winit-030", "raw-window-handle-06"] }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 
-# Janela do Windows para escolher o `.zip` de um plugin.
+# Ordem da data (dia/mês) do Windows e a janela para escolher o `.zip` de um plugin.
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 rfd = { version = "0.18", default-features = false }
 
 [dev-dependencies]

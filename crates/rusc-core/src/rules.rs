@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result, bail};
 use reqwest::Url;
+use rusc_i18n::t;
 use rusc_ipc::{FileKind, QueueId, Rule, VideoQuality};
 use std::path::PathBuf;
 
@@ -105,7 +106,7 @@ pub fn join(dir: &str, folder: &str) -> String {
 /// Confere e arruma as regras que o usuário escreveu.
 pub fn validate(rules: Vec<Rule>, queues: &[QueueId]) -> Result<Vec<Rule>> {
     if rules.len() > MAX_RULES {
-        bail!("o limite é de {MAX_RULES} regras");
+        bail!(t!("o limite é de {max} regras", max = MAX_RULES));
     }
     rules.into_iter().map(|r| check(r, queues)).collect()
 }
@@ -119,10 +120,10 @@ fn check(mut r: Rule, queues: &[QueueId]) -> Result<Rule> {
         Vec::new()
     };
     if r.queue_id.is_some_and(|q| !queues.contains(&q)) {
-        bail!("a fila da regra não existe mais");
+        bail!(t!("a fila da regra não existe mais"));
     }
     if r.folder.is_empty() && r.queue_id.is_none() {
-        bail!("escolha uma subpasta ou uma fila para a regra");
+        bail!(t!("escolha uma subpasta ou uma fila para a regra"));
     }
     Ok(r)
 }
@@ -143,7 +144,7 @@ pub(crate) fn clean_site(text: &str) -> Result<String> {
     let host = url
         .as_ref()
         .and_then(Url::host_str)
-        .with_context(|| format!("site inválido: \"{text}\" (ex.: exemplo.com)"))?;
+        .with_context(|| t!("site inválido: \"{text}\" (ex.: exemplo.com)", text))?;
     Ok(host.strip_prefix("www.").unwrap_or(host).to_owned())
 }
 
@@ -155,11 +156,17 @@ fn clean_folder(text: &str) -> Result<String> {
         .filter(|p| !p.is_empty())
         .collect();
     if let Some(bad) = parts.iter().find(|p| http::sanitize_file_name(p) != **p) {
-        bail!("subpasta inválida: \"{bad}\" (use só o nome, ex.: Compactados)");
+        bail!(t!(
+            "subpasta inválida: \"{bad}\" (use só o nome, ex.: Compactados)",
+            bad
+        ));
     }
     let folder = parts.join("/");
     if folder.chars().count() > MAX_FOLDER {
-        bail!("a subpasta é longa demais (máximo de {MAX_FOLDER} caracteres)");
+        bail!(t!(
+            "a subpasta é longa demais (máximo de {max} caracteres)",
+            max = MAX_FOLDER
+        ));
     }
     Ok(folder)
 }
@@ -175,15 +182,21 @@ fn clean_extensions(list: &[String]) -> Result<Vec<String>> {
             .chars()
             .all(|c| c.is_alphanumeric() || "._-+".contains(c))
         {
-            bail!("extensão inválida: \"{}\" (ex.: srt)", text.trim());
+            bail!(t!(
+                "extensão inválida: \"{text}\" (ex.: srt)",
+                text = text.trim()
+            ));
         }
         out.push(ext);
     }
     if out.is_empty() {
-        bail!("escreva as extensões da regra (ex.: srt, torrent)");
+        bail!(t!("escreva as extensões da regra (ex.: srt, torrent)"));
     }
     if out.len() > MAX_EXTENSIONS {
-        bail!("o limite é de {MAX_EXTENSIONS} extensões por regra");
+        bail!(t!(
+            "o limite é de {max} extensões por regra",
+            max = MAX_EXTENSIONS
+        ));
     }
     Ok(out)
 }

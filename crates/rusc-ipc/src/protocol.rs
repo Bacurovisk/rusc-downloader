@@ -573,6 +573,9 @@ pub struct Settings {
     /// Procurar versões novas do próprio Rusc ao abrir e uma vez por dia.
     #[serde(default = "yes")]
     pub update_check: bool,
+    /// Código do idioma dos textos ("en"). Vazio = o do Windows.
+    #[serde(default)]
+    pub language: String,
 }
 
 fn yes() -> bool {
@@ -600,6 +603,8 @@ pub struct SettingsPatch {
     pub defender_scan: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_check: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 /// Pedido de um cliente. Formato JSON:

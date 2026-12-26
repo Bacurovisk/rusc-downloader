@@ -1,5 +1,128 @@
 {
+  "lang": {
+    "message": "pt-BR"
+  },
   "description": {
     "message": "Envia os downloads do navegador para o Rusc Downloader (gerenciador de downloads open source)."
+  },
+  "rulesTitle": {
+    "message": "Regras de captura"
+  },
+  "rulesLink": {
+    "message": "Regras de captura…"
+  },
+  "captureDownloads": {
+    "message": "Capturar downloads do navegador"
+  },
+  "minSize": {
+    "message": "Tamanho mínimo (KB)"
+  },
+  "minSizeHelp": {
+    "message": "Arquivos menores ficam com o navegador. 0 = qualquer tamanho."
+  },
+  "extensions": {
+    "message": "Capturar só estas extensões"
+  },
+  "extensionsExample": {
+    "message": "vazio = todas (ex.: zip rar 7z exe msi iso mp4 mkv)"
+  },
+  "extensionsHelp": {
+    "message": "Downloads sem tamanho conhecido só são capturados se a extensão estiver aqui."
+  },
+  "ignoreExtensions": {
+    "message": "Nunca capturar estas extensões"
+  },
+  "ignoreExtensionsExample": {
+    "message": "ex.: pdf jpg png"
+  },
+  "ignoreHosts": {
+    "message": "Nunca capturar destes sites"
+  },
+  "ignoreHostsExample": {
+    "message": "um por linha, ex.: drive.google.com (vale para subdomínios)"
+  },
+  "skipKey": {
+    "message": "Tecla para deixar o download com o navegador"
+  },
+  "skipKeyNone": {
+    "message": "Nenhuma"
+  },
+  "skipKeyHelp": {
+    "message": "Segure a tecla ao clicar no link (Alt e Shift também valem apertadas logo antes do download começar)."
+  },
+  "showWindow": {
+    "message": "Mostrar a janela do Rusc ao capturar"
+  },
+  "save": {
+    "message": "Salvar"
+  },
+  "saved": {
+    "message": "Salvo ✓"
+  },
+  "reset": {
+    "message": "Restaurar padrões"
+  },
+  "resetDone": {
+    "message": "Padrões restaurados"
+  },
+  "privateNote": {
+    "message": "Janelas anônimas e links blob:/data: sempre ficam com o navegador. Se um download iniciado por formulário falhar no Rusc, use a tecla acima."
+  },
+  "checking": {
+    "message": "Verificando o Rusc…"
+  },
+  "openRusc": {
+    "message": "Abrir o Rusc"
+  },
+  "skipNext": {
+    "message": "Pular o próximo"
+  },
+  "skipNextHelp": {
+    "message": "O próximo download no próximo minuto fica com o navegador"
+  },
+  "skipNextDone": {
+    "message": "Próximo pulado ✓"
+  },
+  "skipHint": {
+    "message": "Dica: segure $KEY$ ao clicar para baixar pelo navegador.",
+    "placeholders": {
+      "key": {
+        "content": "$1"
+      }
+    }
+  },
+  "connected": {
+    "message": "Conectado ao Rusc $VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
+  },
+  "unavailable": {
+    "message": "Rusc indisponível: $REASON$. Os downloads ficam com o navegador.",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "sem resposta"
+  },
+  "emptyAnswer": {
+    "message": "resposta vazia do Rusc"
+  },
+  "timedOut": {
+    "message": "o Rusc não respondeu a tempo"
+  },
+  "menuLink": {
+    "message": "Baixar com Rusc"
+  },
+  "menuMedia": {
+    "message": "Baixar mídia com Rusc"
+  },
+  "videoPage": {
+    "message": "Rusc Downloader: a extensão não envia páginas de vídeo"
   }
 }

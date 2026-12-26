@@ -4,9 +4,11 @@
 //! código roda no Luau em modo isolado, sem arquivos, sem programas e com
 //! limite de memória; a rede é pedida ao núcleo (ver [`rusc_ipc::plugin`]).
 
+// O núcleo traduz os erros antes de mostrar.
 use mlua::chunk::ChunkMode;
 use mlua::serde::SerializeOptions;
 use mlua::{Error, Function, Lua, LuaOptions, LuaSerdeExt, Result, StdLib, Table, Value, VmState};
+use rusc_i18n::n_;
 use rusc_ipc::plugin::{Call, Fetch, FetchReply, Message};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -161,7 +163,7 @@ fn fetch(
 /// Erro em uma linha, sem a pilha de chamadas.
 fn brief(e: &Error) -> String {
     let text = match e {
-        Error::MemoryError(_) => "o plugin usou memória demais".to_owned(),
+        Error::MemoryError(_) => n_!("o plugin usou memória demais").to_owned(),
         Error::CallbackError { cause, .. } => return brief(cause),
         e => e.to_string(),
     };

@@ -7,6 +7,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, Url, header};
+use rusc_i18n::t;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -161,7 +162,7 @@ async fn redirect(url: &Url) -> Result<Url> {
     let next = resp
         .headers()
         .get(header::LOCATION)
-        .context("sem destino")?;
+        .with_context(|| t!("sem destino"))?;
     Ok(url.join(next.to_str()?)?)
 }
 
@@ -173,7 +174,7 @@ pub async fn fetch(
     stem: &Path,
     mut progress: impl FnMut(u64),
 ) -> Result<PathBuf> {
-    let mut error = anyhow!("foto sem endereço");
+    let mut error = anyhow!(t!("foto sem endereço"));
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -185,7 +186,7 @@ pub async fn fetch(
             }
         }
     }
-    Err(error.context("não foi possível baixar uma das fotos"))
+    Err(error.context(t!("não foi possível baixar uma das fotos")))
 }
 
 async fn fetch_one(
@@ -195,7 +196,11 @@ async fn fetch_one(
     stem: &Path,
     progress: &mut impl FnMut(u64),
 ) -> Result<PathBuf> {
-    let resp = client.get(url).send().await.context("falha ao conectar")?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| t!("falha ao conectar"))?;
     if !resp.status().is_success() {
         bail!("{}", http::describe_status(resp.status()));
     }
@@ -203,7 +208,7 @@ async fn fetch_one(
     let ext = kind
         .and_then(|v| v.to_str().ok())
         .and_then(extension)
-        .context("a rede não devolveu uma imagem")?;
+        .with_context(|| t!("a rede não devolveu uma imagem"))?;
     // Não `with_extension`: o nome pode ter pontos.
     let mut path = stem.as_os_str().to_owned();
     path.push(format!(".{ext}"));
@@ -211,19 +216,21 @@ async fn fetch_one(
     let size = resp.content_length();
     let mut file = tokio::fs::File::create(&path)
         .await
-        .with_context(|| format!("não foi possível criar {}", path.display()))?;
+        .with_context(|| t!("não foi possível criar {path}", path = path.display()))?;
     let mut done = 0u64;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("a conexão caiu durante o download")?;
+        let chunk = chunk.with_context(|| t!("a conexão caiu durante o download"))?;
         limiter.acquire(chunk.len()).await;
-        file.write_all(&chunk).await.context("falha ao gravar")?;
+        file.write_all(&chunk)
+            .await
+            .with_context(|| t!("falha ao gravar"))?;
         done += chunk.len() as u64;
         progress(chunk.len() as u64);
     }
-    file.flush().await.context("falha ao gravar")?;
+    file.flush().await.with_context(|| t!("falha ao gravar"))?;
     if done == 0 || size.is_some_and(|s| s != done) {
-        bail!("a foto veio incompleta");
+        bail!(t!("a foto veio incompleta"));
     }
     Ok(path)
 }

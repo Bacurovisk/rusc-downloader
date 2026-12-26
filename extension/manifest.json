@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Rusc Downloader",
   "description": "__MSG_description__",
-  "default_locale": "pt_BR",
+  "default_locale": "en",
   "version": "0.5.0",
   "minimum_chrome_version": "121",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoIzh+Y9RaDMniTLxdNdFt5HbwVvf/zhoh+vxStC+kv45jdRN1Lvtey2XjieP+mPsnS2SMX9GVl1bHz5ldvJJUEcTTkuZZQh1lr55QqtAO/h5rCAsr+1r069E2mivlzQvvChgWK2WM140p8LZvurlV2/S83NtB0FhNTF9YiuqRyqtv232ukJLMCyCMZxpAVA2M5PN04AN7P6pi/dAtsOkWw82XTazybmkhrLInXXhSBv5PbwlC7rld5w/2IPcXFe+n1Y9/pSmr98fZEq2G6L414BXKBMR5P+7LVnErLPNT8ZJeBJYidTS0TPYlGx6EveRMS4o2H2T+W2DMtmdRrEP4QIDAQAB",

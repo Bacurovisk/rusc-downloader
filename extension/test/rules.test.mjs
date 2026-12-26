@@ -1,6 +1,7 @@
 // Testes das regras de captura: `node --test extension/test`
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import {
   DEFAULTS, baseName, cookieHeader, extOf, hostMatches, isVideoPage, nameFromUrl, parseList,
   shouldCapture, skipKeyHeld,
@@ -101,4 +102,27 @@ test("cookies e tecla", () => {
   assert.ok(skipKeyHeld({ altKey: true }, "alt"));
   assert.ok(!skipKeyHeld({ altKey: true }, "shift"));
   assert.ok(!skipKeyHeld({ ctrlKey: true }, "none"));
+});
+
+test("traduções completas", () => {
+  const file = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const locales = readdirSync(new URL("../_locales", import.meta.url));
+  const messages = locales.map((l) => JSON.parse(file(`_locales/${l}/messages.json`)));
+
+  const sources = ["background.js", "i18n.js", "options.js", "popup.js", "options.html", "popup.html", "manifest.json"];
+  const used = new Set();
+  for (const source of sources) {
+    const keys = file(source).matchAll(/\bt\("(\w+)"|data-i18n[\w-]*="(\w+)"|__MSG_(\w+)__/g);
+    for (const m of keys) used.add(m[1] ?? m[2] ?? m[3]);
+  }
+
+  const marks = (text) => (text.match(/\$\w+\$/g) ?? []).sort();
+  locales.forEach((locale, i) => {
+    assert.deepEqual(Object.keys(messages[i]).sort(), [...used].sort(), `textos de ${locale}`);
+    for (const key of used) {
+      assert.deepEqual(marks(messages[i][key].message), marks(messages[0][key].message), `${locale}: ${key}`);
+    }
+    // Limite das lojas.
+    assert.ok(messages[i].description.message.length <= 132, `descrição em ${locale}`);
+  });
 });

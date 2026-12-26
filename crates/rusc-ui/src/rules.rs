@@ -1,7 +1,9 @@
 //! Tela "Regras automáticas": a lista e o painel "Nova regra" / "Editar regra".
 //! Quem confere o que foi digitado é o núcleo; o painel só fecha quando ele aceita.
 
+use crate::queues::queue_name;
 use crate::{MainWindow, RuleForm, RuleItem};
+use rusc_i18n::t;
 use rusc_ipc::{FileKind, QueueId, QueueInfo, Request, Rule};
 use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -34,8 +36,12 @@ pub fn refresh(w: &MainWindow, queues: &[QueueInfo]) {
     });
     // Com o painel aberto, trocar as opções mudaria a fila já escolhida.
     if !w.get_editing_rule() {
-        let mut choices = vec![SharedString::from("Não mudar")];
-        choices.extend(queues.iter().map(|q| SharedString::from(q.name.as_str())));
+        let mut choices = vec![SharedString::from(t!("Não mudar"))];
+        choices.extend(
+            queues
+                .iter()
+                .map(|q| SharedString::from(queue_name(q.id, &q.name))),
+        );
         w.set_rule_queue_choices(ModelRc::new(VecModel::from(choices)));
     }
 }
@@ -148,21 +154,24 @@ fn rule_of(f: &RuleForm, queues: &[QueueInfo]) -> Rule {
 /// "Compactados de github.com".
 fn condition(r: &Rule) -> String {
     let kind = match r.kind {
-        FileKind::Any if r.site.is_empty() => "Qualquer arquivo".to_owned(),
-        FileKind::Any => "Tudo".to_owned(),
-        FileKind::Archive => "Compactados".to_owned(),
-        FileKind::Program => "Programas".to_owned(),
-        FileKind::DiskImage => "Imagens de disco".to_owned(),
-        FileKind::Video => "Vídeos".to_owned(),
-        FileKind::Audio => "Áudio".to_owned(),
-        FileKind::Document => "Documentos".to_owned(),
-        FileKind::Image => "Fotos e imagens".to_owned(),
-        FileKind::Other => format!("Arquivos .{}", r.extensions.join(", .")),
+        FileKind::Any if r.site.is_empty() => t!("Qualquer arquivo"),
+        FileKind::Any => t!("Tudo"),
+        FileKind::Archive => t!("Compactados"),
+        FileKind::Program => t!("Programas"),
+        FileKind::DiskImage => t!("Imagens de disco"),
+        FileKind::Video => t!("Vídeos"),
+        FileKind::Audio => t!("Áudio"),
+        FileKind::Document => t!("Documentos"),
+        FileKind::Image => t!("Fotos e imagens"),
+        FileKind::Other => t!(
+            "Arquivos .{extensions}",
+            extensions = r.extensions.join(", .")
+        ),
     };
     if r.site.is_empty() {
         kind
     } else {
-        format!("{kind} de {}", r.site)
+        t!("{kind} de {site}", kind, site = r.site)
     }
 }
 
@@ -170,19 +179,19 @@ fn condition(r: &Rule) -> String {
 fn effect(r: &Rule, queues: &[QueueInfo]) -> String {
     let mut parts = Vec::new();
     if !r.folder.is_empty() {
-        parts.push(format!("subpasta {}", r.folder.replace('/', "\\")));
+        parts.push(t!("subpasta {name}", name = r.folder.replace('/', "\\")));
     }
     if let Some(q) = queues.iter().find(|q| Some(q.id) == r.queue_id) {
-        parts.push(format!("fila {}", q.name));
+        parts.push(t!("fila {name}", name = queue_name(q.id, &q.name)));
     }
-    format!("Vai para: {}", parts.join(" · "))
+    t!("Vai para: {list}", list = parts.join(" · "))
 }
 
 fn summary(rules: &[Rule]) -> String {
     match rules.iter().filter(|r| r.enabled).count() {
-        0 => "nenhuma ligada".to_owned(),
-        1 => "1 ligada".to_owned(),
-        n => format!("{n} ligadas"),
+        0 => t!("nenhuma ligada"),
+        1 => t!("1 ligada"),
+        n => t!("{n} ligadas", n),
     }
 }
 

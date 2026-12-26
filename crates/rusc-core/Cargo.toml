@@ -19,6 +19,7 @@ name = "rusc-core"
 path = "src/main.rs"
 
 [dependencies]
+rusc-i18n.workspace = true
 rusc-ipc.workspace = true
 anyhow.workspace = true
 serde.workspace = true

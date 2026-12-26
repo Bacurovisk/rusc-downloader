@@ -14,6 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
 use reqwest::{Client, Method, Url, redirect};
+use rusc_i18n::{t, tr};
 use rusc_ipc::plugin::{Call, Fetch, FetchReply, Hook, Message};
 use rusc_ipc::{Event, PluginField, PluginInfo};
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,8 @@ const MAX_LINE: u64 = 4 * 1024 * 1024;
 
 /// O `rusc-plugin` que vem com o Rusc, na mesma pasta do núcleo.
 pub fn runner() -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("não foi possível achar a pasta do Rusc")?;
+    let exe =
+        std::env::current_exe().with_context(|| t!("não foi possível achar a pasta do Rusc"))?;
     Ok(exe.with_file_name(if cfg!(windows) {
         "rusc-plugin.exe"
     } else {
@@ -172,14 +174,16 @@ impl Plugins {
     pub fn install(&self, path: &Path, hash: &str) -> Result<Vec<PluginInfo>> {
         let package = Package::from_path(path)?;
         if package.hash != hash {
-            bail!("o arquivo mudou depois da conferência; escolha-o de novo");
+            bail!(t!(
+                "o arquivo mudou depois da conferência; escolha-o de novo"
+            ));
         }
         let id = package.manifest.id.clone();
         let dir = self.dir.join(&id);
         fs::create_dir_all(&dir)
             .and_then(|()| fs::write(dir.join(CODE), &package.code))
             .and_then(|()| fs::write(dir.join(MANIFEST), &package.raw_manifest))
-            .context("não foi possível gravar o plugin")?;
+            .with_context(|| t!("não foi possível gravar o plugin"))?;
         info!("plugin \"{id}\" {} instalado", package.manifest.version);
         self.update(&id, |s| {
             s.enabled = true;
@@ -189,7 +193,7 @@ impl Plugins {
 
     pub fn set_enabled(&self, id: &str, enabled: bool, hash: &str) -> Result<Vec<PluginInfo>> {
         if enabled && self.load(id)?.hash != hash {
-            bail!("o plugin mudou depois da conferência; confira de novo");
+            bail!(t!("o plugin mudou depois da conferência; confira de novo"));
         }
         self.update(id, |s| {
             s.enabled = enabled;
@@ -209,7 +213,10 @@ impl Plugins {
         for (key, value) in values {
             let value = value.trim();
             if value.chars().count() > MAX_VALUE {
-                bail!("texto longo demais (máximo de {MAX_VALUE} caracteres)");
+                bail!(t!(
+                    "texto longo demais (máximo de {max} caracteres)",
+                    max = MAX_VALUE
+                ));
             }
             if !value.is_empty() && fields.iter().any(|f| f.key == key) {
                 clean.insert(key, value.to_owned());
@@ -220,9 +227,10 @@ impl Plugins {
 
     pub fn remove(&self, id: &str) -> Result<Vec<PluginInfo>> {
         if !self.ids().iter().any(|i| i == id) {
-            bail!("plugin \"{id}\" não encontrado");
+            bail!(t!("plugin \"{id}\" não encontrado", id));
         }
-        fs::remove_dir_all(self.dir.join(id)).context("não foi possível apagar o plugin")?;
+        fs::remove_dir_all(self.dir.join(id))
+            .with_context(|| t!("não foi possível apagar o plugin"))?;
         info!("plugin \"{id}\" removido");
         let mut saved = lock(&self.saved).clone();
         saved.remove(id);
@@ -314,7 +322,10 @@ impl Plugins {
         check_id(id)?;
         let package = Package::from_dir(&self.dir.join(id))?;
         if package.manifest.id != id {
-            bail!("a pasta deveria se chamar \"{}\"", package.manifest.id);
+            bail!(t!(
+                "a pasta deveria se chamar \"{id}\"",
+                id = package.manifest.id
+            ));
         }
         Ok(package)
     }
@@ -397,7 +408,7 @@ impl Plugins {
         let talk = self.talk(&package.manifest, &call);
         tokio::time::timeout(CALL_TIMEOUT, talk)
             .await
-            .map_err(|_| anyhow!("o plugin demorou demais"))?
+            .map_err(|_| anyhow!(t!("o plugin demorou demais")))?
     }
 
     /// Conversa com o `rusc-plugin` até o resultado. Ao sair daqui, por
@@ -406,20 +417,20 @@ impl Plugins {
         let mut cmd = proc::command(&self.runner);
         cmd.stdin(Stdio::piped()).stderr(Stdio::null());
         let (mut child, _tree) =
-            proc::spawn(&mut cmd).context("não foi possível iniciar o rusc-plugin")?;
-        let mut stdin = child.stdin.take().context("sem stdin")?;
-        let mut stdout = BufReader::new(child.stdout.take().context("sem stdout")?);
+            proc::spawn(&mut cmd).with_context(|| t!("não foi possível iniciar o rusc-plugin"))?;
+        let mut stdin = child.stdin.take().with_context(|| t!("sem stdin"))?;
+        let mut stdout = BufReader::new(child.stdout.take().with_context(|| t!("sem stdout"))?);
         send(&mut stdin, call).await?;
         let (mut fetches, mut logs) = (0, 0);
         loop {
             let mut line = String::new();
             (&mut stdout).take(MAX_LINE).read_line(&mut line).await?;
             if !line.ends_with('\n') {
-                bail!("o plugin parou sem responder");
+                bail!(t!("o plugin parou sem responder"));
             }
             match serde_json::from_str(&line)? {
                 Message::Done { value } => return Ok(value),
-                Message::Failed { message } => bail!(message),
+                Message::Failed { message } => bail!(tr(&message)),
                 Message::Log { text } => {
                     logs += 1;
                     if logs <= MAX_LOGS {
@@ -430,7 +441,10 @@ impl Plugins {
                 Message::Fetch(fetch) => {
                     fetches += 1;
                     let page = if fetches > MAX_FETCHES {
-                        Err(anyhow!("o limite é de {MAX_FETCHES} páginas por vez"))
+                        Err(anyhow!(t!(
+                            "o limite é de {max} páginas por vez",
+                            max = MAX_FETCHES
+                        )))
                     } else {
                         self.fetch(manifest, fetch).await
                     };
@@ -445,7 +459,7 @@ impl Plugins {
 
     /// Busca uma página para o plugin, só nos sites dele.
     async fn fetch(&self, manifest: &Manifest, fetch: Fetch) -> Result<FetchReply> {
-        let mut url = Url::parse(&fetch.url).context("endereço inválido")?;
+        let mut url = Url::parse(&fetch.url).with_context(|| t!("endereço inválido"))?;
         let mut headers = plugin_headers(&fetch.headers)?;
         let method = if fetch.body.is_some() {
             Method::POST
@@ -454,10 +468,12 @@ impl Plugins {
         };
         for _ in 0..=MAX_REDIRECTS {
             if !manifest.covers(&url) {
-                bail!(
-                    "{} não está nos sites do plugin",
-                    url.host_str().unwrap_or("este endereço")
-                );
+                bail!(t!(
+                    "{site} não está nos sites do plugin",
+                    site = url
+                        .host_str()
+                        .map_or_else(|| t!("este endereço"), str::to_owned)
+                ));
             }
             let mut req = self
                 .client
@@ -469,7 +485,10 @@ impl Plugins {
             // Sem o endereço no erro: ele pode levar uma chave do usuário.
             let sent = req.send().await.map_err(reqwest::Error::without_url);
             let mut resp = sent.with_context(|| {
-                format!("sem resposta de {}", url.host_str().unwrap_or_default())
+                t!(
+                    "sem resposta de {site}",
+                    site = url.host_str().unwrap_or_default()
+                )
             })?;
             let next = resp
                 .headers()
@@ -488,7 +507,7 @@ impl Plugins {
             let mut body = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
                 if body.len() + chunk.len() > MAX_BODY {
-                    bail!("a página é grande demais");
+                    bail!(t!("a página é grande demais"));
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -497,7 +516,7 @@ impl Plugins {
                 body: String::from_utf8_lossy(&body).into_owned(),
             });
         }
-        bail!("redirecionamentos demais")
+        bail!(t!("redirecionamentos demais"))
     }
 
     /// Confere o que `on_add` devolveu: nada, ou `{ url, file_name }`.
@@ -514,20 +533,22 @@ impl Plugins {
         if value.is_null() {
             return Ok(None);
         }
-        let link: Link =
-            serde_json::from_value(value).context("o plugin devolveu algo que não é um link")?;
+        let link: Link = serde_json::from_value(value)
+            .with_context(|| t!("o plugin devolveu algo que não é um link"))?;
         let url = match link.url {
-            Some(u) => Url::parse(&u).context("o plugin devolveu um link inválido")?,
+            Some(u) => Url::parse(&u).with_context(|| t!("o plugin devolveu um link inválido"))?,
             None => original.clone(),
         };
         if !matches!(url.scheme(), "http" | "https") {
-            bail!("o plugin devolveu um link que não é http nem https");
+            bail!(t!("o plugin devolveu um link que não é http nem https"));
         }
         if original.scheme() == "https" && url.scheme() != "https" {
-            bail!("o plugin trocou um link seguro (https) por um sem proteção");
+            bail!(t!(
+                "o plugin trocou um link seguro (https) por um sem proteção"
+            ));
         }
         if self.network == Network::Public && is_local(&url).await {
-            bail!("o plugin devolveu um endereço da rede local");
+            bail!(t!("o plugin devolveu um endereço da rede local"));
         }
         let file_name = link
             .file_name
@@ -542,7 +563,7 @@ async fn send(to: &mut tokio::process::ChildStdin, message: &impl Serialize) -> 
     line.push(b'\n');
     to.write_all(&line)
         .await
-        .context("o plugin parou sem responder")
+        .with_context(|| t!("o plugin parou sem responder"))
 }
 
 fn build_client(network: Network) -> Result<Client> {
@@ -554,7 +575,7 @@ fn build_client(network: Network) -> Result<Client> {
         .redirect(redirect::Policy::none())
         .dns_resolver(network)
         .build()
-        .context("falha ao criar o cliente HTTP")
+        .with_context(|| t!("falha ao criar o cliente HTTP"))
 }
 
 /// Que endereços os plugins alcançam.
@@ -579,7 +600,7 @@ impl Resolve for Network {
                 .filter(|a| is_public(a.ip()))
                 .collect();
             if found.is_empty() {
-                return Err("o endereço é da rede local".into());
+                return Err(t!("o endereço é da rede local").into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
         })
@@ -648,11 +669,11 @@ fn plugin_headers(list: &BTreeMap<String, String>) -> Result<HeaderMap> {
             "upgrade",
         ];
         if reserved.contains(&lower.as_str()) || lower.starts_with("proxy-") {
-            bail!("o plugin não pode mudar o cabeçalho {name}");
+            bail!(t!("o plugin não pode mudar o cabeçalho {name}", name));
         }
         headers.insert(
-            HeaderName::try_from(lower).context("cabeçalho inválido")?,
-            HeaderValue::from_str(value).context("cabeçalho inválido")?,
+            HeaderName::try_from(lower).with_context(|| t!("cabeçalho inválido"))?,
+            HeaderValue::from_str(value).with_context(|| t!("cabeçalho inválido"))?,
         );
     }
     Ok(headers)
@@ -662,7 +683,11 @@ fn read_limited(from: impl Read, name: &str, max: u64) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     from.take(max + 1).read_to_end(&mut data)?;
     if data.len() as u64 > max {
-        bail!("{name} passa do limite de {} KB", max / 1024);
+        bail!(t!(
+            "{name} passa do limite de {max} KB",
+            name,
+            max = max / 1024
+        ));
     }
     Ok(data)
 }
@@ -675,9 +700,10 @@ fn check_id(id: &str) -> Result<()> {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && http::sanitize_file_name(id) == id;
     if !valid {
-        bail!(
-            "identificador de plugin inválido: \"{id}\" (use letras minúsculas, números e hífen)"
-        );
+        bail!(t!(
+            "identificador de plugin inválido: \"{id}\" (use letras minúsculas, números e hífen)",
+            id
+        ));
     }
     Ok(())
 }
@@ -702,35 +728,38 @@ impl Manifest {
         // O Bloco de Notas pode gravar com BOM.
         let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
         let mut m: Self =
-            serde_json::from_slice(raw).with_context(|| format!("{MANIFEST} inválido"))?;
+            serde_json::from_slice(raw).with_context(|| t!("{file} inválido", file = MANIFEST))?;
         check_id(&m.id)?;
         m.name = clean_text(&m.name, 60);
         m.version = clean_text(&m.version, 20);
         m.description = clean_text(&m.description, 200);
         m.author = clean_text(&m.author, 60);
         if m.name.is_empty() || m.version.is_empty() {
-            bail!("falta o nome ou a versão no {MANIFEST}");
+            bail!(t!("falta o nome ou a versão no {file}", file = MANIFEST));
         }
         if m.hooks.is_empty() {
-            bail!("o plugin não diz quando deve rodar (hooks)");
+            bail!(t!("o plugin não diz quando deve rodar (hooks)"));
         }
         if m.sites.len() > MAX_SITES {
-            bail!("o limite é de {MAX_SITES} sites por plugin");
+            bail!(t!("o limite é de {max} sites por plugin", max = MAX_SITES));
         }
         for site in &mut m.sites {
             *site = clean_domain(site)?;
         }
         if m.sites.is_empty() && m.hooks.contains(&Hook::OnAdd) {
-            bail!("o plugin não diz de que sites são os links (sites)");
+            bail!(t!("o plugin não diz de que sites são os links (sites)"));
         }
         if m.settings.len() > MAX_FIELDS {
-            bail!("o limite é de {MAX_FIELDS} opções por plugin");
+            bail!(t!(
+                "o limite é de {max} opções por plugin",
+                max = MAX_FIELDS
+            ));
         }
         for field in &mut m.settings {
             field.label = clean_text(&field.label, 60);
             field.value = String::new();
             if field.key.is_empty() || field.label.is_empty() {
-                bail!("opção sem chave ou sem nome no {MANIFEST}");
+                bail!(t!("opção sem chave ou sem nome no {file}", file = MANIFEST));
             }
         }
         Ok(m)
@@ -753,7 +782,11 @@ fn clean_domain(text: &str) -> Result<String> {
         .next()
         .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
     if !site.contains('.') || site.contains(':') || ends_in_number {
-        bail!("site inválido no {MANIFEST}: \"{text}\" (ex.: exemplo.com)");
+        bail!(t!(
+            "site inválido no {file}: \"{text}\" (ex.: exemplo.com)",
+            file = MANIFEST,
+            text
+        ));
     }
     Ok(site)
 }
@@ -768,7 +801,8 @@ impl Package {
         Ok(Self {
             manifest: Manifest::parse(&raw_manifest)?,
             raw_manifest,
-            code: String::from_utf8(code).with_context(|| format!("{CODE} não está em UTF-8"))?,
+            code: String::from_utf8(code)
+                .with_context(|| t!("{file} não está em UTF-8", file = CODE))?,
             hash,
         })
     }
@@ -783,7 +817,7 @@ impl Package {
 
     fn from_dir(dir: &Path) -> Result<Self> {
         let read = |name: &str, max| {
-            let file = File::open(dir.join(name)).with_context(|| format!("falta o {name}"))?;
+            let file = File::open(dir.join(name)).with_context(|| t!("falta o {name}", name))?;
             read_limited(file, name, max)
         };
         Self::new(read(MANIFEST, MAX_MANIFEST)?, read(CODE, MAX_CODE)?)
@@ -791,8 +825,9 @@ impl Package {
 
     /// Lê só os dois arquivos, na raiz do `.zip` ou dentro de uma única pasta.
     fn from_zip(path: &Path) -> Result<Self> {
-        let file = File::open(path).context("não foi possível abrir o arquivo")?;
-        let mut zip = zip::ZipArchive::new(file).context("o arquivo não é um .zip válido")?;
+        let file = File::open(path).with_context(|| t!("não foi possível abrir o arquivo"))?;
+        let mut zip =
+            zip::ZipArchive::new(file).with_context(|| t!("o arquivo não é um .zip válido"))?;
         let manifest = zip
             .file_names()
             .flatten()
@@ -800,7 +835,12 @@ impl Package {
                 n.strip_suffix(MANIFEST)
                     .is_some_and(|dir| dir.is_empty() || dir.find('/') == Some(dir.len() - 1))
             })
-            .with_context(|| format!("este .zip não é um plugin do Rusc: falta o {MANIFEST}"))?
+            .with_context(|| {
+                t!(
+                    "este .zip não é um plugin do Rusc: falta o {file}",
+                    file = MANIFEST
+                )
+            })?
             .into_owned();
         let code = format!("{}{CODE}", manifest.trim_end_matches(MANIFEST));
         Self::new(
@@ -835,7 +875,7 @@ fn read_entry<R: Read + Seek>(
     let entry = zip
         .by_name(name)
         .map_err(io::Error::from)
-        .with_context(|| format!("falta o {name} no .zip"))?;
+        .with_context(|| t!("falta o {name} no .zip", name))?;
     read_limited(entry, name, max)
 }
 

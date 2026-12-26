@@ -1,5 +1,6 @@
 //! Escrita posicional no arquivo pré-alocado e nomes de arquivo.
 
+use rusc_i18n::t;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "falha ao gravar no arquivo",
+                t!("falha ao gravar no arquivo"),
             ));
         }
         buf = &buf[n..];

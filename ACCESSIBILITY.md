@@ -26,7 +26,8 @@ leitores de tela, e não declara conformidade com nenhuma norma, como as WCAG.
 - **Nome completo de um arquivo** com nome comprido: na janela, só aparece ao parar o mouse sobre ele.
 - **Textos pequenos em cinza** (detalhes e data na lista): têm tamanho e cor fixos, e o contraste pode ser
   baixo para algumas pessoas.
-- **Idioma**: a interface só existe em português (Brasil).
+- **Idioma**: a interface vem em português (Brasil) e inglês; outros idiomas podem ser criados num
+  arquivo de texto (veja [Idiomas](docs/guia.md#idiomas)).
 
 ## Relatar uma barreira
 

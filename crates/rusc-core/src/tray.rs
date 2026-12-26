@@ -15,30 +15,41 @@ use tray_icon::{Icon, MouseButton, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, DispatchMessageW, GetMessageW, MSG, PostThreadMessageW,
-    TranslateMessage, WM_QUIT,
+    TranslateMessage, WM_NULL, WM_QUIT,
 };
 
 use crate::autostart;
+use rusc_i18n::t;
 
 /// O que cada item do menu faz. Implementado em `main.rs`.
 pub trait Actions {
     fn open_window(&self);
     fn pause_all(&self);
     fn resume_all(&self);
-    /// Pede o encerramento. O laço termina quando [`QuitHandle::quit`] for chamado.
+    /// Pede o encerramento. O laço termina quando [`TrayHandle::quit`] for chamado.
     fn quit(&self);
 }
 
-/// Permite encerrar o laço da bandeja a partir de outra thread.
+/// Fala com o laço da bandeja a partir de outra thread.
 #[derive(Clone, Copy)]
-pub struct QuitHandle(u32);
+pub struct TrayHandle(u32);
 
-impl QuitHandle {
+impl TrayHandle {
+    /// Encerra o laço.
     pub fn quit(self) {
+        self.post(WM_QUIT);
+    }
+
+    /// Acorda o laço, que confere se o idioma mudou.
+    pub fn refresh(self) {
+        self.post(WM_NULL);
+    }
+
+    fn post(self, message: u32) {
         // SAFETY: só envia uma mensagem para a fila da thread da bandeja;
         // se a thread já tiver saído, a chamada apenas falha.
         unsafe {
-            PostThreadMessageW(self.0, WM_QUIT, 0, 0);
+            PostThreadMessageW(self.0, message, 0, 0);
         }
     }
 }
@@ -52,15 +63,20 @@ pub fn allow_foreground() {
     }
 }
 
-/// Cria o ícone e roda o laço de mensagens até [`QuitHandle::quit`].
+/// Cria o ícone e roda o laço de mensagens até [`TrayHandle::quit`].
 /// `ready` recebe o handle assim que o ícone estiver na bandeja.
-pub fn run(actions: &dyn Actions, ready: impl FnOnce(QuitHandle)) -> Result<()> {
-    let open = MenuItem::new("Abrir janela", true, None);
-    let pause = MenuItem::new("Pausar tudo", true, None);
-    let resume = MenuItem::new("Retomar tudo", true, None);
-    let autostart_item =
-        CheckMenuItem::new("Iniciar com o Windows", true, autostart::is_enabled(), None);
-    let quit = MenuItem::new("Sair", true, None);
+pub fn run(actions: &dyn Actions, ready: impl FnOnce(TrayHandle)) -> Result<()> {
+    let open = MenuItem::new(t!("Abrir janela"), true, None);
+    let pause = MenuItem::new(t!("Pausar tudo"), true, None);
+    let resume = MenuItem::new(t!("Retomar tudo"), true, None);
+    let autostart_item = CheckMenuItem::new(
+        t!("Iniciar com o Windows"),
+        true,
+        autostart::is_enabled(),
+        None,
+    );
+    let quit = MenuItem::new(t!("Sair"), true, None);
+    let mut language = rusc_i18n::generation();
     let menu = Menu::new();
     menu.append_items(&[
         &open,
@@ -86,7 +102,7 @@ pub fn run(actions: &dyn Actions, ready: impl FnOnce(QuitHandle)) -> Result<()> 
         .context("falha ao criar o ícone na bandeja")?;
 
     // SAFETY: função sem argumentos.
-    ready(QuitHandle(unsafe { GetCurrentThreadId() }));
+    ready(TrayHandle(unsafe { GetCurrentThreadId() }));
 
     let menu_events = MenuEvent::receiver();
     let tray_events = TrayIconEvent::receiver();
@@ -102,6 +118,15 @@ pub fn run(actions: &dyn Actions, ready: impl FnOnce(QuitHandle)) -> Result<()> 
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        if language != rusc_i18n::generation() {
+            language = rusc_i18n::generation();
+            open.set_text(t!("Abrir janela"));
+            pause.set_text(t!("Pausar tudo"));
+            resume.set_text(t!("Retomar tudo"));
+            autostart_item.set_text(t!("Iniciar com o Windows"));
+            quit.set_text(t!("Sair"));
         }
 
         while let Ok(ev) = tray_events.try_recv() {

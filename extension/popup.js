@@ -1,4 +1,7 @@
+import { t, translatePage } from "./i18n.js";
 import { DEFAULTS } from "./rules.js";
+
+translatePage();
 
 const $ = (id) => document.getElementById(id);
 const KEY_NAMES = { alt: "Alt", shift: "Shift", ctrl: "Ctrl" };
@@ -7,7 +10,7 @@ const settings = await chrome.storage.sync.get(DEFAULTS);
 $("enabled").checked = settings.enabled;
 $("enabled").addEventListener("change", (e) => chrome.storage.sync.set({ enabled: e.target.checked }));
 $("hint").textContent = KEY_NAMES[settings.skipKey]
-  ? `Dica: segure ${KEY_NAMES[settings.skipKey]} ao clicar para baixar pelo navegador.`
+  ? t("skipHint", KEY_NAMES[settings.skipKey])
   : "";
 
 $("options").addEventListener("click", (e) => {
@@ -17,7 +20,7 @@ $("options").addEventListener("click", (e) => {
 
 $("skip").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ type: "skip-next" });
-  $("skip").textContent = "Próximo pulado ✓";
+  $("skip").textContent = t("skipNextDone");
   $("skip").disabled = true;
 });
 
@@ -31,8 +34,8 @@ function showStatus(r) {
   const el = $("status");
   el.className = r?.ok ? "ok" : "error";
   el.textContent = r?.ok
-    ? `Conectado ao Rusc ${r.version ?? ""}`.trim()
-    : `Rusc indisponível: ${r?.error ?? "sem resposta"}. Os downloads ficam com o navegador.`;
+    ? t("connected", r.version ?? "").trim()
+    : t("unavailable", r?.error ?? t("noAnswer"));
 }
 
 showStatus(await chrome.runtime.sendMessage({ type: "status" }));

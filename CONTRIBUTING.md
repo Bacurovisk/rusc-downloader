@@ -25,13 +25,13 @@ O que orienta o projeto:
 - Nenhum componente ou atualização é instalado sem o clique da pessoa.
 
 A divisão em crates, o caminho de um download e o protocolo entre as partes estão em
-[Arquitetura](README.md#arquitetura).
+[Arquitetura](docs/desenvolvimento.md#arquitetura).
 
 ### Preparar o ambiente
 
-Os requisitos e os comandos para compilar e rodar estão em [Compilar](README.md#compilar). Para a
+Os requisitos e os comandos para compilar e rodar estão em [Compilar](docs/desenvolvimento.md#compilar). Para a
 extensão do navegador, veja
-[Testar a extensão a partir do código](README.md#testar-a-extensão-a-partir-do-código).
+[Testar a extensão a partir do código](docs/desenvolvimento.md#testar-a-extensão-a-partir-do-código).
 
 ### Antes de abrir o pull request
 
@@ -50,9 +50,11 @@ Além disso:
 
 - Mantenha cada pull request num assunto só.
 - Inclua testes quando mudar o comportamento do núcleo, do protocolo ou das regras da extensão.
-- Atualize o `README.md` junto se a mudança afetar recursos, uso, build ou estrutura do projeto.
+- Atualize o `README.md` e os arquivos de `docs/` junto se a mudança afetar recursos, uso, build ou estrutura do projeto.
 - Se mexer na janela, inclua uma captura de tela e siga o [guia de acessibilidade](ACCESSIBILITY.md#ao-mudar-a-interface).
-- Escreva textos da interface, comentários e documentação em português (Brasil).
+- Escreva textos da interface, comentários e documentação em português (Brasil). Texto novo da interface
+  precisa também da tradução em `crates/rusc-i18n/lang/en.txt` ou, na extensão, em `extension/_locales`;
+  os testes mostram o que falta. Idiomas novos são bem-vindos: veja [Idiomas](docs/guia.md#idiomas).
 - Nos commits, use o mesmo estilo do histórico: `feat: ...`, `fix: ...`, `docs: ...`.
 
 ## Licença

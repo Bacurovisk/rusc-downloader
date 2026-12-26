@@ -2,10 +2,13 @@
 //! no topo, vez de cada um na fila, resumo da fila selecionada e o painel "Nova fila" / "Editar fila".
 
 use crate::search::{self, Search};
-use crate::{DownloadItem, MainWindow, QueueForm, QueueItem, file_path, finish, to_item, video};
+use crate::{
+    DownloadItem, MainWindow, QueueForm, QueueItem, file_path, finish, format, to_item, video,
+};
+use rusc_i18n::{n_, t, tr};
 use rusc_ipc::{
-    DownloadId, DownloadInfo, DownloadStatus, FinishAction, MINUTES_PER_DAY, QueueConfig, QueueId,
-    QueueInfo, Schedule, ToolUpdate, ToolsInfo, days,
+    DownloadId, DownloadInfo, DownloadStatus, FinishAction, MAIN_QUEUE, MINUTES_PER_DAY,
+    QueueConfig, QueueId, QueueInfo, Schedule, ToolUpdate, ToolsInfo, days,
 };
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::collections::HashSet;
@@ -13,7 +16,19 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Primeira opção do seletor de filas.
-const ALL_QUEUES: &str = "Todas as filas";
+const ALL_QUEUES: &str = n_!("Todas as filas");
+
+/// Nome com que o núcleo cria a fila Principal.
+const MAIN_NAME: &str = n_!("Principal");
+
+/// Nome para mostrar: o da Principal é traduzido, se o usuário não o trocou.
+pub fn queue_name(id: QueueId, name: &str) -> String {
+    if id == MAIN_QUEUE && name == MAIN_NAME {
+        tr(MAIN_NAME)
+    } else {
+        name.to_owned()
+    }
+}
 
 /// Estado da lista na thread da interface.
 pub struct View {
@@ -51,10 +66,12 @@ impl Default for View {
         Self {
             model: Rc::new(VecModel::default()),
             queue_items: Rc::new(VecModel::default()),
-            queue_choices: Rc::new(VecModel::from(vec![SharedString::from(ALL_QUEUES)])),
-            month_choices: Rc::new(VecModel::from(vec![SharedString::from(search::ANY_DATE)])),
+            queue_choices: Rc::new(VecModel::from(vec![SharedString::from(tr(ALL_QUEUES))])),
+            month_choices: Rc::new(VecModel::from(vec![SharedString::from(tr(
+                search::ANY_DATE,
+            ))])),
             months: Vec::new(),
-            search: Search::default(),
+            search: Search::new("", None, format::date_order()),
             queues: Vec::new(),
             filter: None,
             select_new_queue: false,
@@ -88,9 +105,15 @@ impl View {
         let queue_name = (self.filter.is_none() && self.queues.len() > 1)
             .then(|| self.queues.iter().find(|q| q.id == d.queue_id))
             .flatten()
-            .map(|q| q.name.as_str());
+            .map(|q| queue_name(q.id, &q.name));
         let missing = d.status == DownloadStatus::Completed && self.missing.contains(&d.id);
-        to_item(d, queue_name, self.place(d), self.tools_ready(), missing)
+        to_item(
+            d,
+            queue_name.as_deref(),
+            self.place(d),
+            self.tools_ready(),
+            missing,
+        )
     }
 
     /// Arquivos dos downloads concluídos, do mais novo para o mais antigo.
@@ -188,11 +211,31 @@ impl View {
     /// Texto ou mês da busca mudou (`month`: 0 = qualquer data).
     pub fn set_search(&mut self, text: &str, month: usize) {
         let month = month.checked_sub(1).and_then(|i| self.months.get(i));
-        let search = Search::new(text, month.copied());
+        let search = Search::new(text, month.copied(), format::date_order());
         if search != self.search {
             self.search = search;
             self.rebuild();
         }
+    }
+
+    fn refresh_month_choices(&self) {
+        let mut choices = vec![SharedString::from(tr(search::ANY_DATE))];
+        choices.extend(self.months.iter().map(|m| search::month_name(*m).into()));
+        self.month_choices.set_vec(choices);
+    }
+
+    /// O idioma mudou: refaz tudo o que tem texto.
+    pub fn relabel(&mut self, w: &MainWindow) {
+        // Os seletores só refazem o texto à mostra quando o modelo é outro.
+        self.queue_choices = Rc::default();
+        self.month_choices = Rc::default();
+        w.set_queue_choices(ModelRc::from(self.queue_choices.clone()));
+        w.set_month_choices(ModelRc::from(self.month_choices.clone()));
+        self.refresh_month_choices();
+        self.refresh_queue_models();
+        self.refresh_queue_bar(w);
+        self.refresh_tools(w);
+        self.rebuild();
     }
 
     /// Entraram ou saíram downloads: refaz a lista de meses da busca.
@@ -201,10 +244,8 @@ impl View {
         if months == self.months {
             return;
         }
-        let mut choices = vec![SharedString::from(search::ANY_DATE)];
-        choices.extend(months.iter().map(|m| search::month_name(*m).into()));
-        self.month_choices.set_vec(choices);
         self.months = months;
+        self.refresh_month_choices();
         let chosen = self.search.month;
         let index = chosen.and_then(|m| self.months.iter().position(|x| *x == m));
         if chosen.is_some() && index.is_none() {
@@ -308,15 +349,15 @@ impl View {
                 .iter()
                 .map(|q| QueueItem {
                     id: i32::try_from(q.id).unwrap_or(i32::MAX),
-                    name: q.name.clone().into(),
+                    name: queue_name(q.id, &q.name).into(),
                 })
                 .collect::<Vec<_>>(),
         );
-        let mut choices = vec![SharedString::from(ALL_QUEUES)];
+        let mut choices = vec![SharedString::from(tr(ALL_QUEUES))];
         choices.extend(
             self.queues
                 .iter()
-                .map(|q| SharedString::from(q.name.as_str())),
+                .map(|q| SharedString::from(queue_name(q.id, &q.name))),
         );
         self.queue_choices.set_vec(choices);
     }
@@ -385,17 +426,25 @@ fn hhmm(minutes: u16) -> String {
 
 /// "todos os dias", "seg a sex", "sáb e dom" ou a lista ("seg, qua, sex").
 pub fn days_text(bits: u8) -> String {
-    const NAMES: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+    const NAMES: [&str; 7] = [
+        n_!("seg"),
+        n_!("ter"),
+        n_!("qua"),
+        n_!("qui"),
+        n_!("sex"),
+        n_!("sáb"),
+        n_!("dom"),
+    ];
     match bits & days::ALL {
-        days::ALL => "todos os dias".into(),
-        days::WEEKDAYS => "seg a sex".into(),
-        b if b == days::SATURDAY | days::SUNDAY => "sáb e dom".into(),
-        0 => "nenhum dia".into(),
+        days::ALL => t!("todos os dias"),
+        days::WEEKDAYS => t!("seg a sex"),
+        b if b == days::SATURDAY | days::SUNDAY => t!("sáb e dom"),
+        0 => t!("nenhum dia"),
         b => NAMES
             .iter()
             .enumerate()
             .filter(|(i, _)| b & (1 << i) != 0)
-            .map(|(_, n)| *n)
+            .map(|(_, n)| tr(n))
             .collect::<Vec<_>>()
             .join(", "),
     }
@@ -406,7 +455,13 @@ fn all_summary(queues: &[QueueInfo]) -> String {
     queues
         .iter()
         .filter(|q| q.on_finish != FinishAction::Nothing)
-        .map(|q| format!("{}: {} ao terminar", q.name, finish::verb(q.on_finish)))
+        .map(|q| {
+            t!(
+                "{name}: {action} ao terminar",
+                name = queue_name(q.id, &q.name),
+                action = finish::verb(q.on_finish)
+            )
+        })
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -414,20 +469,24 @@ fn all_summary(queues: &[QueueInfo]) -> String {
 /// Resumo da fila: "Até 2 por vez · seg a sex, 01:00–07:00 · aguardando o horário".
 /// Com ação ao terminar, ela vem no começo: é o que não pode ser cortado.
 pub fn summary(q: &QueueInfo) -> String {
-    let mut limit = format!("Até {} por vez", q.max_concurrent);
+    let mut limit = t!("Até {max} por vez", max = q.max_concurrent);
     if q.on_finish != FinishAction::Nothing {
-        limit = format!("Ao terminar: {} · {limit}", finish::verb(q.on_finish));
+        limit = t!(
+            "Ao terminar: {action} · {limit}",
+            action = finish::verb(q.on_finish),
+            limit
+        );
     }
     let s = q.schedule;
     if !s.enabled {
-        return format!("{limit} · sem horário");
+        return t!("{limit} · sem horário", limit);
     }
     let state = if q.forced {
-        "iniciada fora do horário"
+        t!("iniciada fora do horário")
     } else if q.open {
-        "no horário"
+        t!("no horário")
     } else {
-        "aguardando o horário"
+        t!("aguardando o horário")
     };
     format!(
         "{limit} · {}, {}–{} · {state}",
@@ -476,7 +535,13 @@ pub fn new_form() -> QueueForm {
 }
 
 pub fn form_of(q: &QueueInfo) -> QueueForm {
-    form_from(q.id, &q.name, q.max_concurrent, q.schedule, q.on_finish)
+    form_from(
+        q.id,
+        &queue_name(q.id, &q.name),
+        q.max_concurrent,
+        q.schedule,
+        q.on_finish,
+    )
 }
 
 /// Valida o painel. O núcleo valida de novo; aqui é para o painel não fechar
@@ -484,27 +549,33 @@ pub fn form_of(q: &QueueInfo) -> QueueForm {
 pub fn config_of(f: &QueueForm, queues: &[QueueInfo]) -> Result<QueueConfig, String> {
     let name = f.name.trim().to_owned();
     if name.is_empty() {
-        return Err("dê um nome para a fila".into());
+        return Err(t!("dê um nome para a fila"));
     }
     let id = QueueId::from(f.id);
+    let name = if id == MAIN_QUEUE && name == tr(MAIN_NAME) {
+        MAIN_NAME.to_owned()
+    } else {
+        name
+    };
     if queues
         .iter()
-        .any(|q| q.id != id && q.name.to_lowercase() == name.to_lowercase())
+        .any(|q| q.id != id && queue_name(q.id, &q.name).to_lowercase() == name.to_lowercase())
     {
-        return Err(format!("já existe uma fila chamada \"{name}\""));
+        return Err(t!("já existe uma fila chamada \"{name}\"", name));
     }
     // Sem horário ligado, um campo inválido não impede salvar (mantém o padrão).
-    let time = |text: &str, label: &str, default: u16| match parse_time(text) {
+    let time = |text: &str, label: String, default: u16| match parse_time(text) {
         Some(m) => Ok(m),
         None if !f.scheduled => Ok(default),
-        None => Err(format!(
-            "horário de {label} inválido: \"{}\" (use HH:MM, ex.: 01:30)",
-            text.trim()
+        None => Err(t!(
+            "horário de {label} inválido: \"{text}\" (use HH:MM, ex.: 01:30)",
+            label,
+            text = text.trim()
         )),
     };
     let defaults = Schedule::default();
-    let start = time(&f.start, "início", defaults.start)?;
-    let stop = time(&f.stop, "fim", defaults.stop)?;
+    let start = time(&f.start, t!("início"), defaults.start)?;
+    let stop = time(&f.stop, t!("fim"), defaults.stop)?;
     let days = f
         .days
         .iter()
@@ -512,7 +583,7 @@ pub fn config_of(f: &QueueForm, queues: &[QueueInfo]) -> Result<QueueConfig, Str
         .enumerate()
         .fold(0u8, |acc, (i, on)| if on { acc | (1 << i) } else { acc });
     if f.scheduled && days == 0 {
-        return Err("marque pelo menos um dia da semana".into());
+        return Err(t!("marque pelo menos um dia da semana"));
     }
     Ok(QueueConfig {
         name,

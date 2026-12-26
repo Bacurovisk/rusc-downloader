@@ -14,6 +14,7 @@
 // downloads.onCreated, com o download já em andamento: ele só é cancelado
 // depois que o Rusc aceita, então a falha continua sem prejuízo.
 
+import { t } from "./i18n.js";
 import { DEFAULTS, baseName, cookieHeader, isVideoPage, knownSize, shouldCapture } from "./rules.js";
 
 const HOST = "rusc.downloader";
@@ -40,12 +41,12 @@ function callRusc(method, params) {
   const msg = { id: ++nextId, method };
   if (params !== undefined) msg.params = params;
   const call = chrome.runtime.sendNativeMessage(HOST, msg).then((resp) => {
-    if (!resp) throw new Error("resposta vazia do Rusc");
+    if (!resp) throw new Error(t("emptyAnswer"));
     if (resp.error) throw new Error(resp.error);
     return resp.data;
   });
   const timeout = new Promise((_, reject) =>
-    setTimeout(() => reject(new Error("o Rusc não respondeu a tempo")), NATIVE_TIMEOUT_MS),
+    setTimeout(() => reject(new Error(t("timedOut"))), NATIVE_TIMEOUT_MS),
   );
   return Promise.race([call, timeout]);
 }
@@ -216,12 +217,12 @@ function createMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: MENU_LINK,
-      title: "Baixar com Rusc",
+      title: t("menuLink"),
       contexts: ["link"],
     });
     chrome.contextMenus.create({
       id: MENU_MEDIA,
-      title: "Baixar mídia com Rusc",
+      title: t("menuMedia"),
       contexts: ["video", "audio", "image"],
     });
   });
@@ -245,7 +246,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
   if (isVideoPage(url)) {
-    chrome.action.setTitle({ title: "Rusc Downloader: a extensão não envia páginas de vídeo" });
+    chrome.action.setTitle({ title: t("videoPage") });
     flashBadge("!", "#C62828");
     return;
   }

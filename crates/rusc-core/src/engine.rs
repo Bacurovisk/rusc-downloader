@@ -25,6 +25,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
+use rusc_i18n::t;
 use rusc_ipc::{
     AddDownload, AppUpdate, DownloadId, DownloadInfo, DownloadStatus, Event, FinishAction,
     FinishCountdown, FinishInfo, MAIN_QUEUE, MoveTo, QueueConfig, QueueId, QueueInfo, Rule,
@@ -297,6 +298,7 @@ impl Engine {
             video_quality: VideoQuality::default(),
             defender_scan: false,
             update_check: true,
+            language: String::new(),
         }
     }
 
@@ -405,7 +407,9 @@ impl Engine {
     }
 
     pub fn plugins(&self) -> Result<Arc<Plugins>> {
-        self.inner.plugins().context("os plugins não estão ligados")
+        self.inner
+            .plugins()
+            .with_context(|| t!("os plugins não estão ligados"))
     }
 
     pub fn finish_info(&self) -> FinishInfo {
@@ -438,7 +442,7 @@ impl Engine {
     pub fn scan(&self, id: DownloadId) -> Result<DownloadInfo> {
         let row = self.inner.row(id)?;
         if row.status != DownloadStatus::Completed {
-            bail!("só dá para verificar downloads concluídos");
+            bail!(t!("só dá para verificar downloads concluídos"));
         }
         if row.scan != Some(ScanState::Scanning) {
             self.inner.store.set_scan(id, &ScanState::Scanning)?;
@@ -869,7 +873,7 @@ impl Engine {
         let url = validate_url(new_url)?;
         let row = self.inner.row(id)?;
         if row.status == DownloadStatus::Completed {
-            bail!("o download já foi concluído");
+            bail!(t!("o download já foi concluído"));
         }
         let was_running = matches!(
             row.status,
@@ -887,19 +891,20 @@ impl Engine {
             }
             let probe = http::probe(&self.inner.client, url.as_str(), &row.origin())
                 .await
-                .context("o novo link não respondeu")?;
+                .with_context(|| t!("o novo link não respondeu"))?;
             if let Some(old) = row.total_size {
                 if probe.total_size != Some(old) {
-                    bail!(
-                        "o novo link parece ser outro arquivo (tamanho {} em vez de {old} bytes)",
-                        probe
+                    bail!(t!(
+                        "o novo link parece ser outro arquivo (tamanho {new} em vez de {old} bytes)",
+                        new = probe
                             .total_size
-                            .map_or_else(|| "desconhecido".to_owned(), |t| t.to_string())
-                    );
+                            .map_or_else(|| t!("desconhecido"), |t| t.to_string()),
+                        old
+                    ));
                 }
             }
             if row.resumable && !probe.ranges {
-                bail!("o novo link não permite retomar de onde parou");
+                bail!(t!("o novo link não permite retomar de onde parou"));
             }
             Ok(probe)
         };
@@ -1010,7 +1015,7 @@ impl Engine {
     /// janela). Continua em segundo plano, como [`Engine::install_tools`].
     pub fn update_tools(&self) -> Result<ToolsInfo> {
         if lock(&self.inner.tools).installing.is_some() {
-            bail!("já há uma instalação em andamento");
+            bail!(t!("já há uma instalação em andamento"));
         }
         let this = self.clone();
         tokio::spawn(async move {
@@ -1022,7 +1027,9 @@ impl Engine {
                 return;
             }
             let started = if this.inner.video_running() {
-                Err(anyhow!("pause os vídeos em andamento antes de atualizar"))
+                Err(anyhow!(t!(
+                    "pause os vídeos em andamento antes de atualizar"
+                )))
             } else {
                 this.start_install(list)
             };
@@ -1100,7 +1107,9 @@ impl Engine {
 
     fn start_install(&self, list: Vec<Tool>) -> Result<ToolsInfo> {
         if !lock(&self.inner.tools).tools.installable() {
-            bail!("a instalação automática dos componentes só existe no Windows");
+            bail!(t!(
+                "a instalação automática dos componentes só existe no Windows"
+            ));
         }
         let Some(&first) = list.first() else {
             return Ok(self.inner.tools_info());
@@ -1108,7 +1117,7 @@ impl Engine {
         let tools = {
             let mut state = lock(&self.inner.tools);
             if state.installing.is_some() {
-                bail!("já há uma instalação em andamento");
+                bail!(t!("já há uma instalação em andamento"));
             }
             // Enquanto isto existir, nenhum vídeo novo começa.
             state.installing = Some(ToolProgress {
@@ -1219,17 +1228,17 @@ impl Engine {
         let (updater, version) = {
             let mut state = lock(&self.inner.app_update);
             if state.installing.is_some() {
-                bail!("a atualização já está em andamento");
+                bail!(t!("a atualização já está em andamento"));
             }
             let version = state
                 .info()
                 .latest
-                .context("o Rusc já está na versão mais recente")?;
+                .with_context(|| t!("o Rusc já está na versão mais recente"))?;
             let updater = state
                 .updater
                 .clone()
                 .filter(Updater::can_install)
-                .context("esta cópia do Rusc não se atualiza sozinha")?;
+                .with_context(|| t!("esta cópia do Rusc não se atualiza sozinha"))?;
             state.installing = Some(app_progress(&version, 0, 0));
             state.error = None;
             (updater, version)
@@ -1285,10 +1294,17 @@ impl Engine {
             if let Some(on) = patch.update_check {
                 s.update_check = on;
             }
+            if let Some(code) = &patch.language {
+                s.language.clone_from(code);
+            }
             s.clone()
         };
         self.inner.store.save_settings(&new)?;
         self.inner.limiter.set_rate(new.speed_limit);
+        // Mesmo sem trocar: o usuário pode ter mexido no arquivo do idioma.
+        if patch.language.is_some() {
+            rusc_i18n::set_language(&new.language);
+        }
         let _ = self.inner.events.send(Event::SettingsChanged {
             settings: new.clone(),
         });
@@ -1309,13 +1325,15 @@ fn app_progress(version: &str, downloaded: u64, total: u64) -> ToolProgress {
 }
 
 fn not_found(id: DownloadId) -> anyhow::Error {
-    anyhow!("download {id} não encontrado")
+    anyhow!(t!("download {id} não encontrado", id))
 }
 
 fn validate_url(s: &str) -> Result<Url> {
-    let url = Url::parse(s.trim()).context("link inválido")?;
+    let url = Url::parse(s.trim()).with_context(|| t!("link inválido"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        bail!("só links http:// e https:// são suportados por enquanto");
+        bail!(t!(
+            "só links http:// e https:// são suportados por enquanto"
+        ));
     }
     Ok(url)
 }
@@ -1442,7 +1460,7 @@ impl Inner {
         let setup = updater.download(&self.client, version, progress).await?;
         info!("assinatura conferida; abrindo o instalador");
         let status = updater.launch(&setup)?.wait().await?;
-        bail!("o instalador terminou sem atualizar ({status})")
+        bail!(t!("o instalador terminou sem atualizar ({status})", status))
     }
 
     /// Pergunta as versões aos programas. `false` se não soube a do yt-dlp.
@@ -1563,7 +1581,10 @@ impl Inner {
         };
         if let Some(other) = self.replacing_defender().await {
             return Ok(Some(ScanState::Failed {
-                reason: format!("o Defender está desligado; quem protege este PC é o {other}"),
+                reason: t!(
+                    "o Defender está desligado; quem protege este PC é o {other}",
+                    other
+                ),
             }));
         }
         let path = std::path::absolute(Path::new(&row.dir).join(&row.file_name))?;
@@ -1576,7 +1597,7 @@ impl Inner {
     fn queue_row(&self, id: QueueId) -> Result<QueueRow> {
         self.store
             .queue(id)?
-            .ok_or_else(|| anyhow!("fila {id} não encontrada"))
+            .ok_or_else(|| anyhow!(t!("fila {id} não encontrada", id)))
     }
 
     fn now(&self) -> (u8, u16) {
@@ -1638,7 +1659,7 @@ impl Inner {
     fn validate_queue(&self, id: Option<QueueId>, mut c: QueueConfig) -> Result<QueueConfig> {
         c.name = c.name.trim().chars().take(MAX_QUEUE_NAME).collect();
         if c.name.is_empty() {
-            bail!("dê um nome para a fila");
+            bail!(t!("dê um nome para a fila"));
         }
         let dup = self
             .store
@@ -1646,7 +1667,7 @@ impl Inner {
             .iter()
             .any(|q| Some(q.id) != id && q.name.to_lowercase() == c.name.to_lowercase());
         if dup {
-            bail!("já existe uma fila chamada \"{}\"", c.name);
+            bail!(t!("já existe uma fila chamada \"{name}\"", name = c.name));
         }
         c.max_concurrent = c.max_concurrent.clamp(1, MAX_PER_QUEUE);
         c.schedule = c.schedule.normalized();
@@ -2159,7 +2180,7 @@ async fn download(
                 }
                 Some(Err(join)) => {
                     if first_err.is_none() {
-                        first_err = Some(anyhow!("tarefa interna falhou: {join}"));
+                        first_err = Some(anyhow!(t!("tarefa interna falhou: {join}", join)));
                         ctx.cancel.cancel();
                     }
                 }
@@ -2191,7 +2212,11 @@ async fn download(
         let done: u64 = ctx.counters.iter().map(|c| c.load(Ordering::Relaxed)).sum();
         let total = row.total_size.unwrap_or(0);
         if done != total {
-            bail!("download incompleto ({done} de {total} bytes)");
+            bail!(t!(
+                "download incompleto ({done} de {total} bytes)",
+                done,
+                total
+            ));
         }
     }
     drop(ctx); // fecha o arquivo antes de renomear (obrigatório no Windows)
@@ -2216,7 +2241,7 @@ async fn download_video(
         return Ok(false);
     };
     let job = video::Job {
-        tools: found.context("faltam componentes de vídeo (yt-dlp, ffmpeg ou Deno)")?,
+        tools: found.with_context(|| t!("faltam componentes de vídeo (yt-dlp, ffmpeg ou Deno)"))?,
         url,
         referrer: row.referrer.clone(),
         quality,
@@ -2295,11 +2320,11 @@ async fn download_video(
     for file in &files {
         size += tokio::fs::metadata(file)
             .await
-            .context("o yt-dlp não deixou o arquivo pronto")?
+            .with_context(|| t!("o yt-dlp não deixou o arquivo pronto"))?
             .len();
     }
     if title.is_empty() {
-        title = "vídeo".to_owned();
+        title = t!("vídeo");
     }
     let target = {
         let _naming = lock(&inner.naming);
@@ -2384,7 +2409,7 @@ fn place(
     };
     let rename = |from: &Path, to: &Path| {
         std::fs::rename(from, to)
-            .with_context(|| format!("não foi possível mover para {}", to.display()))
+            .with_context(|| t!("não foi possível mover para {path}", path = to.display()))
     };
     if let [file] = files {
         let wanted = http::sanitize_file_name(&format!("{title}.{}", ext(file)));
@@ -2398,7 +2423,7 @@ fn place(
     let ready = work.join("pronto");
     tools::remove_dir(&ready)?;
     std::fs::create_dir_all(&ready)
-        .with_context(|| format!("não foi possível criar {}", ready.display()))?;
+        .with_context(|| t!("não foi possível criar {path}", path = ready.display()))?;
     for (n, file) in (1..).zip(files) {
         rename(file, &ready.join(format!("{name}-{n}.{}", ext(file))))?;
     }
@@ -2432,9 +2457,12 @@ fn files_in(path: PathBuf) -> std::io::Result<Vec<PathBuf>> {
 
 async fn create_dir(dir: &str) -> Result<PathBuf> {
     let dir = PathBuf::from(dir);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .with_context(|| format!("não foi possível criar a pasta {}", dir.display()))?;
+    tokio::fs::create_dir_all(&dir).await.with_context(|| {
+        t!(
+            "não foi possível criar a pasta {path}",
+            path = dir.display()
+        )
+    })?;
     Ok(dir)
 }
 
@@ -2452,10 +2480,10 @@ async fn create_part(path: &Path, size: Option<u64>) -> Result<File> {
             .create(true)
             .truncate(true)
             .open(&path)
-            .with_context(|| format!("não foi possível criar {}", path.display()))?;
+            .with_context(|| t!("não foi possível criar {path}", path = path.display()))?;
         if let Some(size) = size {
             f.set_len(size)
-                .context("não foi possível reservar espaço em disco (disco cheio?)")?;
+                .with_context(|| t!("não foi possível reservar espaço em disco (disco cheio?)"))?;
         }
         Ok(f)
     })
@@ -2469,7 +2497,7 @@ async fn open_part(path: &Path) -> Result<File> {
             .read(true)
             .write(true)
             .open(&path)
-            .with_context(|| format!("não foi possível abrir {}", path.display()))
+            .with_context(|| t!("não foi possível abrir {path}", path = path.display()))
     })
     .await?
 }
@@ -2479,7 +2507,7 @@ async fn checkpoint(inner: &Inner, id: DownloadId, ctx: &SegCtx, segs: &[Segment
     let file = ctx.file.clone();
     tokio::task::spawn_blocking(move || file.sync_data())
         .await?
-        .context("falha ao sincronizar o arquivo")?;
+        .with_context(|| t!("falha ao sincronizar o arquivo"))?;
     let total = ctx.live.downloaded.load(Ordering::Relaxed);
     let per: Vec<(u32, u64)> = segs
         .iter()
@@ -2497,9 +2525,12 @@ async fn finalize(inner: &Inner, row: &DownloadRow) -> Result<()> {
     if tokio::fs::try_exists(&target).await.unwrap_or(false) {
         target = fileio::unique_path(dir, &row.file_name);
     }
-    tokio::fs::rename(&part, &target)
-        .await
-        .with_context(|| format!("não foi possível renomear para {}", target.display()))?;
+    tokio::fs::rename(&part, &target).await.with_context(|| {
+        t!(
+            "não foi possível renomear para {path}",
+            path = target.display()
+        )
+    })?;
     // Cookies só servem enquanto o download não termina.
     inner.store.clear_cookies(row.id)?;
     if let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) {
@@ -2572,20 +2603,20 @@ async fn segment_worker(ctx: Arc<SegCtx>, slot: usize, range: Option<(u64, u64)>
         let err = match fetch(&ctx, slot, offset, end).await {
             Ok(true) => return Ok(()),
             Ok(false) if ctx.cancel.is_cancelled() => return Ok(()),
-            Ok(false) => anyhow!("a conexão foi encerrada antes do fim"),
+            Ok(false) => anyhow!(t!("a conexão foi encerrada antes do fim")),
             Err(FetchError::Fatal(e)) => return Err(e),
             Err(FetchError::Retry(e)) => e,
         };
         if range.is_none() {
             // Sem suporte a Range não dá para continuar do meio.
-            return Err(err.context("o servidor não permite retomar este download"));
+            return Err(err.context(t!("o servidor não permite retomar este download")));
         }
         if ctx.counters[slot].load(Ordering::Relaxed) > before {
             attempt = 0; // houve progresso: zera o contador de falhas
         }
         attempt += 1;
         if attempt > MAX_RETRIES {
-            return Err(err.context(format!("falhou após {MAX_RETRIES} tentativas")));
+            return Err(err.context(t!("falhou após {max} tentativas", max = MAX_RETRIES)));
         }
         let delay = Duration::from_secs(1 << attempt.min(5));
         debug!("segmento {slot}: {err:#}; nova tentativa em {delay:?}");
@@ -2620,9 +2651,9 @@ async fn fetch(
     let status = resp.status();
     if end.is_some() {
         if status == StatusCode::OK {
-            return Err(FetchError::Fatal(anyhow!(
+            return Err(FetchError::Fatal(anyhow!(t!(
                 "o arquivo mudou no servidor (ou o servidor deixou de aceitar retomada); remova e baixe de novo"
-            )));
+            ))));
         }
         if status != StatusCode::PARTIAL_CONTENT {
             let msg = anyhow!(http::describe_status(status));
@@ -2638,9 +2669,9 @@ async fn fetch(
             .and_then(|v| v.to_str().ok())
             .and_then(http::parse_content_range);
         if cr.map(|c| c.start) != Some(offset) {
-            return Err(FetchError::Fatal(anyhow!(
+            return Err(FetchError::Fatal(anyhow!(t!(
                 "o servidor devolveu uma faixa diferente da pedida"
-            )));
+            ))));
         }
     } else if !status.is_success() {
         let msg = anyhow!(http::describe_status(status));
@@ -2706,7 +2737,7 @@ async fn flush(ctx: &SegCtx, slot: usize, buf: &mut Vec<u8>, pos: &mut u64) -> R
     let mut data =
         tokio::task::spawn_blocking(move || fileio::write_all_at(&file, &data, at).map(|()| data))
             .await?
-            .context("falha ao gravar no disco")?;
+            .with_context(|| t!("falha ao gravar no disco"))?;
     let n = data.len() as u64;
     *pos += n;
     ctx.counters[slot].fetch_add(n, Ordering::Relaxed);

@@ -1,4 +1,8 @@
+import { t, translatePage } from "./i18n.js";
 import { DEFAULTS, IS_FIREFOX } from "./rules.js";
+
+translatePage();
+document.title = `Rusc Downloader: ${t("rulesTitle")}`;
 
 const form = document.getElementById("form");
 const saved = document.getElementById("saved");
@@ -35,13 +39,13 @@ function flash(text) {
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   await chrome.storage.sync.set(read());
-  flash("Salvo ✓");
+  flash(t("saved"));
 });
 
 document.getElementById("reset").addEventListener("click", async () => {
   await chrome.storage.sync.set({ ...DEFAULTS });
   fill(DEFAULTS);
-  flash("Padrões restaurados");
+  flash(t("resetDone"));
 });
 
 fill(await chrome.storage.sync.get(DEFAULTS));

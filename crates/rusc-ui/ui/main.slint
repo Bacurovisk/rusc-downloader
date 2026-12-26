@@ -3,6 +3,23 @@
 
 import { Button, CheckBox, ComboBox, Palette, LineEdit, ListView, ProgressIndicator, SpinBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
 
+// Traduções. `rev` muda junto com o idioma e faz a janela pedir todos os
+// textos de novo.
+export global T {
+    in property <int> rev;
+    pure callback translate(text: string, rev: int) -> string;
+    pure callback translate-with(text: string, value: string, rev: int) -> string;
+
+    public pure function t(text: string) -> string {
+        translate(text, rev)
+    }
+
+    // Com um valor no lugar de {x}.
+    public pure function t1(text: string, value: string) -> string {
+        translate-with(text, value, rev)
+    }
+}
+
 // Texto que aparece ao parar o mouse. Texto puro: o modo `text` do Tooltip
 // interpreta markdown, e nomes de arquivo têm _ e *.
 component TipText inherits Rectangle {
@@ -153,7 +170,7 @@ component NewsBanner inherits Rectangle {
         }
 
         if !root.busy: Button {
-            text: "Agora não";
+            text: T.t("Agora não");
             clicked => {
                 root.dismissed();
             }
@@ -258,11 +275,11 @@ export component MainWindow inherits Window {
     preferred-width: 820px;
     preferred-height: 520px;
     min-width: 560px;
-    min-height: 476px;
+    min-height: 512px;
 
     in property <[DownloadItem]> downloads;
     // Avisos e erros do rodapé (vazio = tudo bem: aparece o resumo da fila).
-    in property <string> status-text: "Conectando ao núcleo...";
+    in property <string> status-text: T.t("Conectando ao núcleo...");
     // Tela de configurações no lugar da lista.
     in-out property <bool> show-settings;
     in-out property <string> new-url;
@@ -322,13 +339,15 @@ export component MainWindow inherits Window {
     in-out property <string> search-text;
     // 0 = qualquer data, `n` = n-ésimo mês da lista.
     in-out property <int> search-month: 0;
-    in property <[string]> month-choices: ["Qualquer data"];
+    in property <[string]> month-choices;
+    // 21 de outubro, na ordem de data do Windows.
+    in property <string> date-example;
     // Muda a cada pedido para abrir: o campo pega o foco mesmo já aberto.
     property <int> search-focus;
 
     // Filas: a lista mostra "Todas as filas" (índice 0) ou uma fila.
     in property <[QueueItem]> queues;
-    in property <[string]> queue-choices: ["Todas as filas"];
+    in property <[string]> queue-choices;
     in-out property <int> queue-index: 0;
     in property <string> queue-summary;
     in property <bool> can-start-queue-now;
@@ -340,7 +359,7 @@ export component MainWindow inherits Window {
     in property <[RuleItem]> rules;
     // "2 ligadas".
     in property <string> rules-summary;
-    in property <[string]> rule-queue-choices: ["Não mudar"];
+    in property <[string]> rule-queue-choices;
     in-out property <bool> editing-rule;
     in-out property <RuleForm> rule-form;
 
@@ -354,6 +373,16 @@ export component MainWindow inherits Window {
     in property <PluginAsk> plugin-ask;
     in-out property <[PluginFieldItem]> plugin-fields;
 
+    // Idiomas: o do Windows (índice 0) e os disponíveis.
+    in property <[string]> language-choices;
+    in-out property <int> language-index: 0;
+    // Com o nome em inglês junto, para quem caiu num idioma que não lê.
+    property <string> language-label: T.t("Idioma") == "Language" ? "Language" : T.t("Idioma") + " (Language)";
+
+    callback language-selected(int);
+    callback settings-opened();
+    // Cria um arquivo de idioma e abre no Bloco de Notas.
+    callback new-language();
     callback search-changed(string, int);
     callback add-url(string, int);
     callback set-video-quality(int);
@@ -419,6 +448,9 @@ export component MainWindow inherits Window {
 
     // Sair das configurações sai também das regras e dos plugins.
     changed show-settings => {
+        if (root.show-settings) {
+            root.settings-opened();
+        }
         root.show-rules = false;
         root.editing-rule = false;
         root.show-plugins = false;
@@ -431,7 +463,7 @@ export component MainWindow inherits Window {
         HorizontalBox {
             padding: 0px;
             LineEdit {
-                placeholder-text: "Cole o link do arquivo ou do vídeo e tecle Enter";
+                placeholder-text: T.t("Cole o link do arquivo ou do vídeo e tecle Enter");
                 text <=> root.new-url;
                 accepted(text) => {
                     root.show-settings = false;
@@ -443,12 +475,12 @@ export component MainWindow inherits Window {
             // Automático: vídeo nos sites conhecidos, arquivo no resto.
             ComboBox {
                 width: 170px;
-                model: ["Automático", "Vídeo: melhor", "Vídeo: até 1080p", "Vídeo: até 720p", "Vídeo: até 480p", "Só áudio (MP3)"];
+                model: [T.t("Automático"), T.t("Vídeo: melhor"), T.t("Vídeo: até 1080p"), T.t("Vídeo: até 720p"), T.t("Vídeo: até 480p"), T.t("Só áudio (MP3)")];
                 current-index <=> root.add-mode;
             }
 
             Button {
-                text: "Adicionar";
+                text: T.t("Adicionar");
                 primary: true;
                 clicked => {
                     root.show-settings = false;
@@ -459,7 +491,7 @@ export component MainWindow inherits Window {
 
             IconButton {
                 icon: @image-url("icons/search.svg");
-                tip: root.searching && !root.show-settings ? "Fechar a busca" : "Buscar na lista (Ctrl+F)";
+                tip: root.searching && !root.show-settings ? T.t("Fechar a busca") : T.t("Buscar na lista (Ctrl+F)");
                 primary: root.searching && !root.show-settings;
                 clicked => {
                     if (root.searching && !root.show-settings) {
@@ -472,7 +504,7 @@ export component MainWindow inherits Window {
 
             IconButton {
                 icon: @image-url("icons/settings.svg");
-                tip: root.show-settings ? "Voltar à lista" : "Configurações";
+                tip: root.show-settings ? T.t("Voltar à lista") : T.t("Configurações");
                 primary: root.show-settings;
                 clicked => {
                     root.editing-queue = false;
@@ -485,8 +517,8 @@ export component MainWindow inherits Window {
             padding: 0px;
             LineEdit {
                 property <int> focus-request: root.search-focus;
-                placeholder-text: "Nome, site ou data (ex.: 21/10)";
-                accessible-label: "Buscar na lista";
+                placeholder-text: T.t1("Nome, site ou data (ex.: {x})", root.date-example);
+                accessible-label: T.t("Buscar na lista");
                 text <=> root.search-text;
                 init => {
                     self.focus();
@@ -518,7 +550,7 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: root.downloads.length == 1 ? "1 download" : root.downloads.length + " downloads";
+                text: root.downloads.length == 1 ? T.t("1 download") : T.t1("{x} downloads", root.downloads.length);
                 color: #808080;
                 vertical-alignment: center;
             }
@@ -551,7 +583,7 @@ export component MainWindow inherits Window {
                 }
 
                 Button {
-                    text: root.finish-counting ? "Cancelar" : "Fechar";
+                    text: root.finish-counting ? T.t("Cancelar") : T.t("Fechar");
                     primary: root.finish-counting;
                     clicked => {
                         root.cancel-finish();
@@ -573,7 +605,7 @@ export component MainWindow inherits Window {
                     alignment: center;
                     spacing: 2px;
                     Text {
-                        text: "Link copiado: " + root.offer-name;
+                        text: T.t1("Link copiado: {x}", root.offer-name);
                         font-weight: 700;
                         overflow: elide;
                     }
@@ -588,12 +620,12 @@ export component MainWindow inherits Window {
 
                 if root.offer-video: ComboBox {
                     width: 170px;
-                    model: ["Qualidade padrão", "Melhor", "Até 1080p", "Até 720p", "Até 480p", "Só áudio (MP3)"];
+                    model: [T.t("Qualidade padrão"), T.t("Melhor"), T.t("Até 1080p"), T.t("Até 720p"), T.t("Até 480p"), T.t("Só áudio (MP3)")];
                     current-index <=> root.offer-quality;
                 }
 
                 Button {
-                    text: "Adicionar";
+                    text: T.t("Adicionar");
                     primary: true;
                     clicked => {
                         root.close-search();
@@ -602,7 +634,7 @@ export component MainWindow inherits Window {
                 }
 
                 Button {
-                    text: "Ignorar";
+                    text: T.t("Ignorar");
                     clicked => {
                         root.dismiss-offer();
                     }
@@ -616,7 +648,7 @@ export component MainWindow inherits Window {
             detail: root.app-detail;
             busy: root.app-installing;
             progress: root.app-progress;
-            action: root.app-can-install ? "Atualizar" : "Abrir página";
+            action: root.app-can-install ? T.t("Atualizar") : T.t("Abrir página");
             action-enabled: !root.app-checking;
             accepted => {
                 if (root.app-can-install) {
@@ -636,7 +668,7 @@ export component MainWindow inherits Window {
             detail: root.tools-detail;
             busy: root.tools-installing;
             progress: root.tools-progress;
-            action: root.tools-update ? "Atualizar" : "Baixar componentes";
+            action: root.tools-update ? T.t("Atualizar") : T.t("Baixar componentes");
             action-enabled: !root.tools-checking;
             accepted => {
                 if (root.tools-update) {
@@ -674,7 +706,7 @@ export component MainWindow inherits Window {
                     ContextMenuArea {
                         Menu {
                             MenuItem {
-                                title: "Baixar primeiro";
+                                title: T.t("Baixar primeiro");
                                 enabled: item.queued;
                                 activated => {
                                     root.reorder(item.id, 0);
@@ -682,7 +714,7 @@ export component MainWindow inherits Window {
                             }
 
                             MenuItem {
-                                title: "Baixar antes";
+                                title: T.t("Baixar antes");
                                 enabled: item.queued;
                                 activated => {
                                     root.reorder(item.id, 1);
@@ -690,7 +722,7 @@ export component MainWindow inherits Window {
                             }
 
                             MenuItem {
-                                title: "Baixar depois";
+                                title: T.t("Baixar depois");
                                 enabled: item.queued;
                                 activated => {
                                     root.reorder(item.id, 2);
@@ -698,7 +730,7 @@ export component MainWindow inherits Window {
                             }
 
                             MenuItem {
-                                title: "Baixar por último";
+                                title: T.t("Baixar por último");
                                 enabled: item.queued;
                                 activated => {
                                     root.reorder(item.id, 3);
@@ -708,7 +740,7 @@ export component MainWindow inherits Window {
                             MenuSeparator { }
 
                             MenuItem {
-                                title: "Verificar com o Defender";
+                                title: T.t("Verificar com o Defender");
                                 enabled: item.can-scan && root.other-antivirus == "";
                                 activated => {
                                     root.scan(item.id);
@@ -718,7 +750,7 @@ export component MainWindow inherits Window {
                             MenuSeparator { }
 
                             Menu {
-                                title: "Mover para a fila";
+                                title: T.t("Mover para a fila");
                                 for q in root.queues: MenuItem {
                                     title: q.name;
                                     enabled: q.id != item.queue-id;
@@ -810,7 +842,7 @@ export component MainWindow inherits Window {
 
                                 if item.can-open: IconButton {
                                     icon: @image-url("icons/open.svg");
-                                    tip: "Abrir";
+                                    tip: T.t("Abrir");
                                     clicked => {
                                         root.open-file(item.path);
                                     }
@@ -818,7 +850,7 @@ export component MainWindow inherits Window {
 
                                 if item.completed && !item.missing: IconButton {
                                     icon: @image-url("icons/folder.svg");
-                                    tip: "Abrir pasta";
+                                    tip: T.t("Abrir pasta");
                                     clicked => {
                                         root.open-folder(item.path);
                                     }
@@ -827,7 +859,7 @@ export component MainWindow inherits Window {
                                 // Usa o link colado no campo de cima para retomar um link expirado.
                                 if item.can-resume: IconButton {
                                     icon: @image-url("icons/link.svg");
-                                    tip: "Atualizar link";
+                                    tip: T.t("Atualizar link");
                                     clicked => {
                                         root.refresh-url(item.id, root.new-url);
                                     }
@@ -835,7 +867,7 @@ export component MainWindow inherits Window {
 
                                 if !item.completed: IconButton {
                                     icon: item.can-pause ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                                    tip: item.can-pause ? "Pausar" : "Retomar";
+                                    tip: item.can-pause ? T.t("Pausar") : T.t("Retomar");
                                     enabled: item.can-pause || item.can-resume;
                                     clicked => {
                                         if (item.can-pause) {
@@ -848,7 +880,7 @@ export component MainWindow inherits Window {
 
                                 IconButton {
                                     icon: @image-url("icons/remove.svg");
-                                    tip: "Remover da lista";
+                                    tip: T.t("Remover da lista");
                                     clicked => {
                                         root.remove(item.id);
                                     }
@@ -862,7 +894,7 @@ export component MainWindow inherits Window {
             if root.searching && !root.show-settings && root.downloads.length == 0: Text {
                 width: 100%;
                 height: 100%;
-                text: root.queue-index > 0 ? "Nada encontrado nesta fila. Para buscar em todas, escolha \"Todas as filas\" no rodapé." : "Nada encontrado.";
+                text: root.queue-index > 0 ? T.t("Nada encontrado nesta fila. Para buscar em todas, escolha \"Todas as filas\" no rodapé.") : T.t("Nada encontrado.");
                 color: #808080;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -879,8 +911,8 @@ export component MainWindow inherits Window {
                 alignment: start;
 
                 SettingRow {
-                    label: "Velocidade máxima (KiB/s)";
-                    note: "0 = sem limite";
+                    label: T.t("Velocidade máxima (KiB/s)");
+                    note: T.t("0 = sem limite");
                     SpinBox {
                         width: 170px;
                         minimum: 0;
@@ -893,8 +925,8 @@ export component MainWindow inherits Window {
                 }
 
                 SettingRow {
-                    label: "Downloads ao mesmo tempo";
-                    note: "somando todas as filas; 0 = sem limite";
+                    label: T.t("Downloads ao mesmo tempo");
+                    note: T.t("somando todas as filas; 0 = sem limite");
                     SpinBox {
                         width: 170px;
                         minimum: 0;
@@ -907,11 +939,11 @@ export component MainWindow inherits Window {
                 }
 
                 SettingRow {
-                    label: "Regras automáticas";
+                    label: T.t("Regras automáticas");
                     note: root.rules-summary;
                     Button {
                         width: 170px;
-                        text: "Editar regras";
+                        text: T.t("Editar regras");
                         clicked => {
                             root.show-rules = true;
                         }
@@ -923,7 +955,7 @@ export component MainWindow inherits Window {
                     note: root.plugins-summary;
                     Button {
                         width: 170px;
-                        text: "Gerenciar plugins";
+                        text: T.t("Gerenciar plugins");
                         clicked => {
                             root.show-plugins = true;
                         }
@@ -931,10 +963,10 @@ export component MainWindow inherits Window {
                 }
 
                 SettingRow {
-                    label: "Qualidade padrão dos vídeos";
+                    label: T.t("Qualidade padrão dos vídeos");
                     ComboBox {
                         width: 170px;
-                        model: ["Melhor", "Até 1080p", "Até 720p", "Até 480p", "Só áudio (MP3)"];
+                        model: [T.t("Melhor"), T.t("Até 1080p"), T.t("Até 720p"), T.t("Até 480p"), T.t("Só áudio (MP3)")];
                         current-index <=> root.video-quality;
                         selected => {
                             root.set-video-quality(self.current-index);
@@ -943,14 +975,36 @@ export component MainWindow inherits Window {
                 }
 
                 if root.ytdlp-text != "": SettingRow {
-                    label: "Componentes de vídeo";
+                    label: T.t("Componentes de vídeo");
                     note: root.ytdlp-text;
                     Button {
                         width: 170px;
-                        text: "Procurar atualizações";
+                        text: T.t("Procurar atualizações");
                         enabled: !root.tools-installing && !root.tools-checking;
                         clicked => {
                             root.update-tools();
+                        }
+                    }
+                }
+
+                SettingRow {
+                    label: root.language-label;
+                    note: T.t("Automático = idioma do Windows");
+                    IconButton {
+                        icon: @image-url("icons/edit.svg");
+                        tip: T.t("Criar ou corrigir um idioma num arquivo de texto");
+                        clicked => {
+                            root.new-language();
+                        }
+                    }
+
+                    ComboBox {
+                        width: 170px;
+                        accessible-label: root.language-label;
+                        model: root.language-choices;
+                        current-index <=> root.language-index;
+                        selected => {
+                            root.language-selected(self.current-index);
                         }
                     }
                 }
@@ -960,7 +1014,7 @@ export component MainWindow inherits Window {
                     note: root.app-version-text;
                     Button {
                         width: 170px;
-                        text: "Procurar atualizações";
+                        text: T.t("Procurar atualizações");
                         enabled: !root.app-installing && !root.app-checking;
                         clicked => {
                             root.check-app-update();
@@ -970,7 +1024,7 @@ export component MainWindow inherits Window {
 
                 CheckBox {
                     height: 32px;
-                    text: "Avisar quando houver versão nova do Rusc";
+                    text: T.t("Avisar quando houver versão nova do Rusc");
                     checked <=> root.update-check;
                     toggled => {
                         root.set-update-check(self.checked);
@@ -979,7 +1033,7 @@ export component MainWindow inherits Window {
 
                 CheckBox {
                     height: 32px;
-                    text: "Capturar links copiados";
+                    text: T.t("Capturar links copiados");
                     checked <=> root.clipboard-monitor;
                     toggled => {
                         root.set-clipboard-monitor(self.checked);
@@ -988,7 +1042,7 @@ export component MainWindow inherits Window {
 
                 if root.other-antivirus == "": CheckBox {
                     height: 32px;
-                    text: "Verificar downloads com o Microsoft Defender";
+                    text: T.t("Verificar downloads com o Microsoft Defender");
                     checked <=> root.defender-scan;
                     toggled => {
                         root.set-defender-scan(self.checked);
@@ -996,8 +1050,8 @@ export component MainWindow inherits Window {
                 }
 
                 if root.other-antivirus != "": SettingRow {
-                    label: "Antivírus ativo: " + root.other-antivirus;
-                    note: "verificação com o Defender indisponível";
+                    label: T.t1("Antivírus ativo: {x}", root.other-antivirus);
+                    note: T.t("verificação com o Defender indisponível");
                 }
             }
 
@@ -1013,13 +1067,13 @@ export component MainWindow inherits Window {
                     height: 32px;
                     spacing: 8px;
                     Text {
-                        text: "Regras automáticas";
+                        text: T.t("Regras automáticas");
                         font-weight: 700;
                         vertical-alignment: center;
                     }
 
                     HelpIcon {
-                        tip: "Vale a primeira regra que combinar, de cima para baixo.\nA subpasta fica dentro da pasta de downloads.\nA fila escolhida no rodapé vale mais que a da regra.";
+                        tip: T.t("Vale a primeira regra que combinar, de cima para baixo.\nA subpasta fica dentro da pasta de downloads.\nA fila escolhida no rodapé vale mais que a da regra.");
                     }
 
                     Rectangle {
@@ -1027,7 +1081,7 @@ export component MainWindow inherits Window {
                     }
 
                     Button {
-                        text: "Voltar";
+                        text: T.t("Voltar");
                         clicked => {
                             root.editing-rule = false;
                             root.show-rules = false;
@@ -1035,7 +1089,7 @@ export component MainWindow inherits Window {
                     }
 
                     Button {
-                        text: "Nova regra";
+                        text: T.t("Nova regra");
                         primary: true;
                         enabled: !root.editing-rule;
                         clicked => {
@@ -1045,7 +1099,7 @@ export component MainWindow inherits Window {
                 }
 
                 if root.rules.length == 0: Text {
-                    text: "Nenhuma regra ainda. Exemplo: compactados vão para a subpasta Compactados.";
+                    text: T.t("Nenhuma regra ainda. Exemplo: compactados vão para a subpasta Compactados.");
                     color: #808080;
                     wrap: word-wrap;
                     vertical-stretch: 1;
@@ -1070,7 +1124,7 @@ export component MainWindow inherits Window {
                             CheckBox {
                                 checked: rule.enabled;
                                 enabled: !root.editing-rule;
-                                accessible-label: "Regra ligada: " + rule.title;
+                                accessible-label: T.t1("Regra ligada: {x}", rule.title);
                                 toggled => {
                                     root.toggle-rule(i, self.checked);
                                 }
@@ -1099,7 +1153,7 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconButton {
                                     icon: @image-url("icons/up.svg");
-                                    tip: "Conferir antes";
+                                    tip: T.t("Conferir antes");
                                     enabled: !root.editing-rule && i > 0;
                                     clicked => {
                                         root.shift-rule(i, true);
@@ -1111,7 +1165,7 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconButton {
                                     icon: @image-url("icons/down.svg");
-                                    tip: "Conferir depois";
+                                    tip: T.t("Conferir depois");
                                     enabled: !root.editing-rule && i < root.rules.length - 1;
                                     clicked => {
                                         root.shift-rule(i, false);
@@ -1123,7 +1177,7 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconButton {
                                     icon: @image-url("icons/edit.svg");
-                                    tip: "Editar regra";
+                                    tip: T.t("Editar regra");
                                     enabled: !root.editing-rule;
                                     clicked => {
                                         root.edit-rule(i);
@@ -1135,7 +1189,7 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconButton {
                                     icon: @image-url("icons/remove.svg");
-                                    tip: "Excluir regra";
+                                    tip: T.t("Excluir regra");
                                     enabled: !root.editing-rule;
                                     clicked => {
                                         root.remove-rule(i);
@@ -1159,13 +1213,13 @@ export component MainWindow inherits Window {
                     height: 32px;
                     spacing: 8px;
                     Text {
-                        text: "Plugins (experimental)";
+                        text: T.t("Plugins (experimental)");
                         font-weight: 700;
                         vertical-alignment: center;
                     }
 
                     HelpIcon {
-                        tip: "Pequenos programas em Lua que acrescentam recursos ao Rusc.\nAntes de ligar um, você vê o que ele pode fazer.\nSe um plugin falhar, o download continua sem ele.";
+                        tip: T.t("Pequenos programas em Lua que acrescentam recursos ao Rusc.\nAntes de ligar um, você vê o que ele pode fazer.\nSe um plugin falhar, o download continua sem ele.");
                     }
 
                     Rectangle {
@@ -1173,7 +1227,7 @@ export component MainWindow inherits Window {
                     }
 
                     Button {
-                        text: "Voltar";
+                        text: T.t("Voltar");
                         clicked => {
                             root.close-plugin-panel();
                             root.show-plugins = false;
@@ -1181,7 +1235,7 @@ export component MainWindow inherits Window {
                     }
 
                     Button {
-                        text: "Instalar plugin";
+                        text: T.t("Instalar plugin");
                         primary: true;
                         enabled: root.plugin-panel == 0;
                         clicked => {
@@ -1191,7 +1245,7 @@ export component MainWindow inherits Window {
                 }
 
                 if root.plugins.length == 0: Text {
-                    text: "Nenhum plugin instalado. Dois vêm com o Rusc: clique em \"Instalar plugin\" e escolha um dos arquivos .zip.";
+                    text: T.t("Nenhum plugin instalado. Dois vêm com o Rusc: clique em \"Instalar plugin\" e escolha um dos arquivos .zip.");
                     color: #808080;
                     wrap: word-wrap;
                     vertical-stretch: 1;
@@ -1216,7 +1270,7 @@ export component MainWindow inherits Window {
                             CheckBox {
                                 checked: plugin.enabled;
                                 enabled: root.plugin-panel == 0 && plugin.usable;
-                                accessible-label: "Plugin ligado: " + plugin.title;
+                                accessible-label: T.t1("Plugin ligado: {x}", plugin.title);
                                 toggled => {
                                     root.toggle-plugin(plugin.id, self.checked);
                                 }
@@ -1245,7 +1299,7 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconButton {
                                     icon: @image-url("icons/settings.svg");
-                                    tip: "Opções";
+                                    tip: T.t("Opções");
                                     enabled: root.plugin-panel == 0;
                                     clicked => {
                                         root.configure-plugin(plugin.id);
@@ -1257,7 +1311,7 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 IconButton {
                                     icon: @image-url("icons/remove.svg");
-                                    tip: "Remover plugin";
+                                    tip: T.t("Remover plugin");
                                     enabled: root.plugin-panel == 0;
                                     clicked => {
                                         root.remove-plugin(plugin.id);
@@ -1316,7 +1370,7 @@ export component MainWindow inherits Window {
                     }
 
                     Button {
-                        text: "Cancelar";
+                        text: T.t("Cancelar");
                         clicked => {
                             root.close-plugin-panel();
                         }
@@ -1330,7 +1384,7 @@ export component MainWindow inherits Window {
                     }
 
                     if root.plugin-panel == 2: Button {
-                        text: "Salvar";
+                        text: T.t("Salvar");
                         primary: true;
                         clicked => {
                             root.save-plugin();
@@ -1349,30 +1403,30 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     Text {
-                        text: "Arquivos:";
+                        text: T.t("Arquivos:");
                         vertical-alignment: center;
                     }
 
                     ComboBox {
                         width: 170px;
-                        model: ["Qualquer tipo", "Compactados", "Programas", "Imagens de disco", "Vídeos", "Áudio", "Documentos", "Fotos e imagens", "Outras extensões"];
+                        model: [T.t("Qualquer tipo"), T.t("Compactados"), T.t("Programas"), T.t("Imagens de disco"), T.t("Vídeos"), T.t("Áudio"), T.t("Documentos"), T.t("Fotos e imagens"), T.t("Outras extensões")];
                         current-index <=> root.rule-form.kind;
                     }
 
                     if root.rule-form.kind == 8: LineEdit {
                         min-width: 80px;
-                        placeholder-text: "Ex.: srt, torrent";
+                        placeholder-text: T.t("Ex.: srt, torrent");
                         text <=> root.rule-form.extensions;
                     }
 
                     Text {
-                        text: "Site:";
+                        text: T.t("Site:");
                         vertical-alignment: center;
                     }
 
                     LineEdit {
                         min-width: 80px;
-                        placeholder-text: "Qualquer (ou ex.: github.com)";
+                        placeholder-text: T.t("Qualquer (ou ex.: github.com)");
                         text <=> root.rule-form.site;
                     }
                 }
@@ -1380,17 +1434,17 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     Text {
-                        text: "Subpasta:";
+                        text: T.t("Subpasta:");
                         vertical-alignment: center;
                     }
 
                     LineEdit {
-                        placeholder-text: "Não mudar (ou ex.: Compactados)";
+                        placeholder-text: T.t("Não mudar (ou ex.: Compactados)");
                         text <=> root.rule-form.folder;
                     }
 
                     Text {
-                        text: "Fila:";
+                        text: T.t("Fila:");
                         vertical-alignment: center;
                     }
 
@@ -1408,14 +1462,14 @@ export component MainWindow inherits Window {
                     }
 
                     Button {
-                        text: "Cancelar";
+                        text: T.t("Cancelar");
                         clicked => {
                             root.editing-rule = false;
                         }
                     }
 
                     Button {
-                        text: "Salvar";
+                        text: T.t("Salvar");
                         primary: true;
                         clicked => {
                             root.save-rule(root.rule-form);
@@ -1434,17 +1488,17 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     Text {
-                        text: "Nome:";
+                        text: T.t("Nome:");
                         vertical-alignment: center;
                     }
 
                     LineEdit {
                         text <=> root.form.name;
-                        placeholder-text: "Ex.: Noite";
+                        placeholder-text: T.t("Ex.: Noite");
                     }
 
                     Text {
-                        text: "Simultâneos:";
+                        text: T.t("Simultâneos:");
                         vertical-alignment: center;
                     }
 
@@ -1459,7 +1513,7 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     CheckBox {
-                        text: "Só baixar no horário: das";
+                        text: T.t("Só baixar no horário: das");
                         checked <=> root.form.scheduled;
                     }
 
@@ -1472,7 +1526,7 @@ export component MainWindow inherits Window {
                     }
 
                     Text {
-                        text: "às";
+                        text: T.t("às");
                         vertical-alignment: center;
                     }
 
@@ -1485,7 +1539,7 @@ export component MainWindow inherits Window {
                     }
 
                     HelpIcon {
-                        tip: "Fim antes do início = passa da meia-noite; início igual ao fim = 24 horas.";
+                        tip: T.t("Fim antes do início = passa da meia-noite; início igual ao fim = 24 horas.");
                     }
 
                     Rectangle {
@@ -1495,7 +1549,7 @@ export component MainWindow inherits Window {
 
                 HorizontalBox {
                     padding: 0px;
-                    for day[i] in ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]: CheckBox {
+                    for day[i] in [T.t("Seg"), T.t("Ter"), T.t("Qua"), T.t("Qui"), T.t("Sex"), T.t("Sáb"), T.t("Dom")]: CheckBox {
                         text: day;
                         enabled: root.form.scheduled;
                         checked: root.form.days[i];
@@ -1512,18 +1566,18 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     Text {
-                        text: "Ao terminar a fila:";
+                        text: T.t("Ao terminar a fila:");
                         vertical-alignment: center;
                     }
 
                     ComboBox {
                         width: 170px;
-                        model: ["Não fazer nada", "Suspender o PC", "Hibernar o PC", "Desligar o PC"];
+                        model: [T.t("Não fazer nada"), T.t("Suspender o PC"), T.t("Hibernar o PC"), T.t("Desligar o PC")];
                         current-index <=> root.form.on-finish;
                     }
 
                     Text {
-                        text: root.form.on-finish == 0 ? "" : "com aviso de 1 minuto para cancelar";
+                        text: root.form.on-finish == 0 ? "" : T.t("com aviso de 1 minuto para cancelar");
                         font-size: 11px;
                         color: #808080;
                         vertical-alignment: center;
@@ -1540,21 +1594,21 @@ export component MainWindow inherits Window {
 
                     // A Principal (id 1) não pode ser excluída.
                     if root.form.id > 1: Button {
-                        text: "Excluir fila";
+                        text: T.t("Excluir fila");
                         clicked => {
                             root.delete-queue(root.form.id);
                         }
                     }
 
                     Button {
-                        text: "Cancelar";
+                        text: T.t("Cancelar");
                         clicked => {
                             root.editing-queue = false;
                         }
                     }
 
                     Button {
-                        text: "Salvar";
+                        text: T.t("Salvar");
                         primary: true;
                         clicked => {
                             root.save-queue(root.form);
@@ -1578,7 +1632,7 @@ export component MainWindow inherits Window {
 
             IconButton {
                 icon: @image-url("icons/add.svg");
-                tip: "Nova fila";
+                tip: T.t("Nova fila");
                 clicked => {
                     root.show-settings = false;
                     root.new-queue();
@@ -1587,7 +1641,7 @@ export component MainWindow inherits Window {
 
             if root.queue-index > 0: IconButton {
                 icon: @image-url("icons/edit.svg");
-                tip: "Editar fila";
+                tip: T.t("Editar fila");
                 clicked => {
                     root.show-settings = false;
                     root.edit-queue();
@@ -1595,14 +1649,14 @@ export component MainWindow inherits Window {
             }
 
             if root.can-start-queue-now: Button {
-                text: "Iniciar agora";
+                text: T.t("Iniciar agora");
                 clicked => {
                     root.start-queue-now();
                 }
             }
 
             if !root.show-settings: HelpIcon {
-                tip: "Botão direito num download: ordem, fila e verificação";
+                tip: T.t("Botão direito num download: ordem, fila e verificação");
             }
 
             Text {

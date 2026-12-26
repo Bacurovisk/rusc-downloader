@@ -1,53 +1,52 @@
 <!doctype html>
-<html lang="pt-BR">
+<html>
 <head>
   <meta charset="utf-8">
   <link rel="stylesheet" href="style.css">
-  <title>Rusc Downloader — regras de captura</title>
+  <title>Rusc Downloader</title>
 </head>
 <body class="options">
-  <h1><img src="icons/icon48.png" alt="" width="32" height="32"> Regras de captura</h1>
+  <h1><img src="icons/icon48.png" alt="" width="32" height="32"> <span data-i18n="rulesTitle"></span></h1>
   <form id="form">
-    <label class="row"><input type="checkbox" name="enabled"> Capturar downloads do navegador</label>
+    <label class="row"><input type="checkbox" name="enabled"> <span data-i18n="captureDownloads"></span></label>
 
-    <label>Tamanho mínimo (KB)
+    <label><span data-i18n="minSize"></span>
       <input type="number" name="minSizeKB" min="0" step="1">
-      <span class="muted small">Arquivos menores ficam com o navegador. 0 = qualquer tamanho.</span>
+      <span class="muted small" data-i18n="minSizeHelp"></span>
     </label>
 
-    <label>Capturar só estas extensões
-      <input type="text" name="extensions" placeholder="vazio = todas (ex.: zip rar 7z exe msi iso mp4 mkv)">
-      <span class="muted small">Downloads sem tamanho conhecido só são capturados se a extensão estiver aqui.</span>
+    <label><span data-i18n="extensions"></span>
+      <input type="text" name="extensions" data-i18n-placeholder="extensionsExample">
+      <span class="muted small" data-i18n="extensionsHelp"></span>
     </label>
 
-    <label>Nunca capturar estas extensões
-      <input type="text" name="ignoreExtensions" placeholder="ex.: pdf jpg png">
+    <label><span data-i18n="ignoreExtensions"></span>
+      <input type="text" name="ignoreExtensions" data-i18n-placeholder="ignoreExtensionsExample">
     </label>
 
-    <label>Nunca capturar destes sites
-      <textarea name="ignoreHosts" rows="3" placeholder="um por linha, ex.: drive.google.com (vale para subdomínios)"></textarea>
+    <label><span data-i18n="ignoreHosts"></span>
+      <textarea name="ignoreHosts" rows="3" data-i18n-placeholder="ignoreHostsExample"></textarea>
     </label>
 
-    <label>Tecla para deixar o download com o navegador
+    <label><span data-i18n="skipKey"></span>
       <select name="skipKey">
         <option value="alt">Alt</option>
         <option value="shift">Shift</option>
         <option value="ctrl">Ctrl</option>
-        <option value="none">Nenhuma</option>
+        <option value="none" data-i18n="skipKeyNone"></option>
       </select>
-      <span class="muted small">Segure a tecla ao clicar no link (Alt e Shift também valem apertadas logo antes do download começar).</span>
+      <span class="muted small" data-i18n="skipKeyHelp"></span>
     </label>
 
-    <label class="row"><input type="checkbox" name="showWindow"> Mostrar a janela do Rusc ao capturar</label>
+    <label class="row"><input type="checkbox" name="showWindow"> <span data-i18n="showWindow"></span></label>
 
     <div class="buttons">
-      <button type="submit">Salvar</button>
-      <button type="button" id="reset">Restaurar padrões</button>
+      <button type="submit" data-i18n="save"></button>
+      <button type="button" id="reset" data-i18n="reset"></button>
       <span id="saved" class="ok"></span>
     </div>
   </form>
-  <p class="muted small">Janelas anônimas e links <code>blob:</code>/<code>data:</code> sempre ficam com o
-    navegador. Se um download iniciado por formulário falhar no Rusc, use a tecla acima.</p>
+  <p class="muted small" data-i18n="privateNote"></p>
   <script type="module" src="options.js"></script>
 </body>
 </html>

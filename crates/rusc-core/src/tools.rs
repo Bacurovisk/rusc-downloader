@@ -11,6 +11,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::{Client, Url, header};
+use rusc_i18n::t;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Write};
@@ -241,7 +242,7 @@ impl Tools {
     ) -> Result<()> {
         tokio::fs::create_dir_all(&self.dir)
             .await
-            .with_context(|| format!("não foi possível criar {}", self.dir.display()))?;
+            .with_context(|| t!("não foi possível criar {path}", path = self.dir.display()))?;
         let expected = fetch_sum(client, source).await?;
         let zip = self.dir.join(format!("{}.zip.tmp", tool.folder()));
         let result = async {
@@ -251,14 +252,16 @@ impl Tools {
             })
             .await?;
             if hash.finalize()[..] != expected {
-                bail!("o arquivo baixado não confere com o SHA-256 oficial; tente de novo");
+                bail!(t!(
+                    "o arquivo baixado não confere com o SHA-256 oficial; tente de novo"
+                ));
             }
             let (dir, zip) = (self.dir.clone(), zip.clone());
             tokio::task::spawn_blocking(move || unpack(&dir, tool, &zip)).await?
         }
         .await;
         let _ = tokio::fs::remove_file(&zip).await;
-        result.with_context(|| format!("falha ao instalar o {}", tool.name()))
+        result.with_context(|| t!("falha ao instalar o {tool}", tool = tool.name()))
     }
 }
 
@@ -270,13 +273,18 @@ pub(crate) async fn latest_release(url: &str) -> Result<String> {
         .head(url)
         .send()
         .await
-        .context("não foi possível consultar o GitHub")?;
+        .with_context(|| t!("não foi possível consultar o GitHub"))?;
     resp.headers()
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|l| resp.url().join(l).ok())
         .and_then(|url| version_in(&url))
-        .with_context(|| format!("resposta inesperada do GitHub ({})", resp.status()))
+        .with_context(|| {
+            t!(
+                "resposta inesperada do GitHub ({status})",
+                status = resp.status()
+            )
+        })
 }
 
 /// `.../releases/download/v2.9.9/arquivo.zip` → `2.9.9`.
@@ -322,9 +330,9 @@ pub async fn version(exe: &Path) -> Option<String> {
 async fn fetch_sum(client: &Client, source: &Source) -> Result<[u8; 32]> {
     let text = fetch_text(client, &source.sums_url, MAX_SUMS)
         .await
-        .context("não foi possível obter as somas SHA-256")?;
+        .with_context(|| t!("não foi possível obter as somas SHA-256"))?;
     parse_sum(&text, &source.file)
-        .ok_or_else(|| anyhow!("SHA-256 de {} não publicado", source.file))
+        .ok_or_else(|| anyhow!(t!("SHA-256 de {file} não publicado", file = source.file)))
 }
 
 /// Baixa um texto pequeno; recusa se passar de `max` bytes.
@@ -335,7 +343,7 @@ pub(crate) async fn fetch_text(client: &Client, url: &str, max: usize) -> Result
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk?);
         if body.len() > max {
-            bail!("arquivo grande demais");
+            bail!(t!("arquivo grande demais"));
         }
     }
     Ok(String::from_utf8_lossy(&body).into_owned())
@@ -392,22 +400,24 @@ pub(crate) async fn fetch_file(
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .context("não foi possível baixar do GitHub")?;
+        .with_context(|| t!("não foi possível baixar do GitHub"))?;
     let total = resp.content_length().unwrap_or(0);
     let mut file = tokio::fs::File::create(to)
         .await
-        .with_context(|| format!("não foi possível criar {}", to.display()))?;
+        .with_context(|| t!("não foi possível criar {path}", path = to.display()))?;
     let mut done = 0u64;
     progress(0, total);
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("a conexão caiu durante o download")?;
+        let chunk = chunk.with_context(|| t!("a conexão caiu durante o download"))?;
         check(&chunk);
-        file.write_all(&chunk).await.context("falha ao gravar")?;
+        file.write_all(&chunk)
+            .await
+            .with_context(|| t!("falha ao gravar"))?;
         done += chunk.len() as u64;
         progress(done, total);
     }
-    file.flush().await.context("falha ao gravar")?;
+    file.flush().await.with_context(|| t!("falha ao gravar"))?;
     Ok(())
 }
 
@@ -421,14 +431,16 @@ fn unpack(base: &Path, tool: Tool, zip: &Path) -> Result<()> {
     remove_dir(&old)?;
     std::fs::create_dir_all(&fresh)?;
 
-    let mut archive = zip::ZipArchive::new(File::open(zip)?).context("zip inválido")?;
+    let mut archive = zip::ZipArchive::new(File::open(zip)?).with_context(|| t!("zip inválido"))?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         if !entry.is_file() {
             continue;
         }
         // `enclosed_name` recusa caminhos que sairiam da pasta ("../").
-        let name = entry.enclosed_name().context("zip com caminho inválido")?;
+        let name = entry
+            .enclosed_name()
+            .with_context(|| t!("zip com caminho inválido"))?;
         let Some(rel) = tool.keep(&name) else {
             continue;
         };
@@ -437,7 +449,7 @@ fn unpack(base: &Path, tool: Tool, zip: &Path) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         let mut out = File::create(&path)?;
-        io::copy(&mut entry, &mut out).context("falha ao extrair")?;
+        io::copy(&mut entry, &mut out).with_context(|| t!("falha ao extrair"))?;
         out.flush()?;
     }
     if let Some(p) = tool
@@ -445,18 +457,19 @@ fn unpack(base: &Path, tool: Tool, zip: &Path) -> Result<()> {
         .iter()
         .find(|p| !fresh.join(format!("{p}.exe")).is_file() && !fresh.join(p).is_file())
     {
-        bail!("o pacote baixado não tem o programa {p}");
+        bail!(t!("o pacote baixado não tem o programa {p}", p));
     }
 
     let had_old = target.exists();
     if had_old {
-        retry(|| std::fs::rename(&target, &old)).context("a versão atual está em uso")?;
+        retry(|| std::fs::rename(&target, &old))
+            .with_context(|| t!("a versão atual está em uso"))?;
     }
     if let Err(e) = retry(|| std::fs::rename(&fresh, &target)) {
         if had_old {
             let _ = std::fs::rename(&old, &target);
         }
-        return Err(e).context("não foi possível concluir a instalação");
+        return Err(e).with_context(|| t!("não foi possível concluir a instalação"));
     }
     let _ = remove_dir(&old);
     Ok(())

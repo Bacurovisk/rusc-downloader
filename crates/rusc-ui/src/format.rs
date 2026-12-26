@@ -1,7 +1,9 @@
 //! Textos exibidos na lista (tamanhos, velocidade, tempo restante).
 
 use chrono::{DateTime, Datelike, TimeZone};
+use rusc_i18n::t;
 use rusc_ipc::{DownloadInfo, DownloadStatus, ScanState};
+use std::sync::OnceLock;
 
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -14,7 +16,7 @@ pub fn bytes(n: u64) -> String {
     if u == 0 {
         format!("{n} B")
     } else {
-        format!("{v:.1} {}", UNITS[u]).replace('.', ",")
+        format!("{} {}", rusc_i18n::decimal(&format!("{v:.1}")), UNITS[u])
     }
 }
 
@@ -29,30 +31,78 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
-pub fn status(s: DownloadStatus) -> &'static str {
+pub fn status(s: DownloadStatus) -> String {
     match s {
-        DownloadStatus::Queued => "Na fila",
-        DownloadStatus::Downloading => "Baixando",
-        DownloadStatus::Paused => "Pausado",
-        DownloadStatus::Completed => "Concluído",
-        DownloadStatus::Failed => "Falhou",
+        DownloadStatus::Queued => t!("Na fila"),
+        DownloadStatus::Downloading => t!("Baixando"),
+        DownloadStatus::Paused => t!("Pausado"),
+        DownloadStatus::Completed => t!("Concluído"),
+        DownloadStatus::Failed => t!("Falhou"),
     }
 }
 
 /// Resultado da verificação com o Defender.
 pub fn scan(s: &ScanState) -> String {
     match s {
-        ScanState::Scanning => "verificando com o Defender...".to_owned(),
-        ScanState::Clean => "nenhuma ameaça encontrada (Defender)".to_owned(),
+        ScanState::Scanning => t!("verificando com o Defender..."),
+        ScanState::Clean => t!("nenhuma ameaça encontrada (Defender)"),
         ScanState::Threat { name: Some(n) } => format!("AMEAÇA ENCONTRADA: {n}"),
-        ScanState::Threat { name: None } => "AMEAÇA ENCONTRADA pelo Defender".to_owned(),
-        ScanState::Removed => "removido pelo antivírus durante a verificação".to_owned(),
-        ScanState::Failed { reason } => format!("não verificado: {reason}"),
+        ScanState::Threat { name: None } => t!("AMEAÇA ENCONTRADA pelo Defender"),
+        ScanState::Removed => t!("removido pelo antivírus durante a verificação"),
+        ScanState::Failed { reason } => t!("não verificado: {reason}", reason),
     }
 }
 
+/// Ordem do dia, mês e ano nas datas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateOrder {
+    DayMonthYear,
+    MonthDayYear,
+    YearMonthDay,
+}
+
+impl DateOrder {
+    /// Do formato curto do Windows: "dd/MM/yyyy", "M/d/yyyy", "yyyy-MM-dd".
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn of_pattern(pattern: &str) -> Self {
+        match pattern.chars().find(|c| matches!(c, 'd' | 'M' | 'y')) {
+            Some('M') => Self::MonthDayYear,
+            Some('y') => Self::YearMonthDay,
+            _ => Self::DayMonthYear,
+        }
+    }
+
+    pub fn join(self, day: &str, month: &str, year: Option<&str>) -> String {
+        let parts = match self {
+            Self::DayMonthYear => [Some(day), Some(month), year],
+            Self::MonthDayYear => [Some(month), Some(day), year],
+            Self::YearMonthDay => [year, Some(month), Some(day)],
+        };
+        parts.into_iter().flatten().collect::<Vec<_>>().join("/")
+    }
+}
+
+/// A ordem escolhida na região do Windows, que não depende do idioma.
+pub fn date_order() -> DateOrder {
+    static ORDER: OnceLock<DateOrder> = OnceLock::new();
+    *ORDER.get_or_init(system_date_order)
+}
+
+#[cfg(windows)]
+fn system_date_order() -> DateOrder {
+    let pattern = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey("Control Panel\\International")
+        .and_then(|key| key.get_value::<String, _>("sShortDate"));
+    DateOrder::of_pattern(&pattern.unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+fn system_date_order() -> DateOrder {
+    DateOrder::DayMonthYear
+}
+
 /// Quando o download foi adicionado: "21/12 21:05", com o ano se não for o atual.
-pub fn date<Tz: TimeZone>(created_at: i64, now: &DateTime<Tz>) -> String
+pub fn date<Tz: TimeZone>(created_at: i64, now: &DateTime<Tz>, order: DateOrder) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
@@ -60,12 +110,9 @@ where
         return String::new();
     };
     let t = t.with_timezone(&now.timezone());
-    let format = if t.year() == now.year() {
-        "%d/%m %H:%M"
-    } else {
-        "%d/%m/%Y %H:%M"
-    };
-    t.format(format).to_string()
+    let year = (t.year() != now.year()).then_some("%Y");
+    let format = format!("{} %H:%M", order.join("%d", "%m", year));
+    t.format(&format).to_string()
 }
 
 /// Linha de detalhes: "Baixando · 12,0 MB de 100,0 MB · 2,5 MB/s · faltam 35s".
@@ -73,19 +120,23 @@ where
 /// `missing`: concluído, mas o arquivo não está mais na pasta.
 pub fn detail(d: &DownloadInfo, place: Option<usize>, missing: bool) -> String {
     if d.status == DownloadStatus::Failed {
-        return format!(
-            "Falhou: {}",
-            d.error.as_deref().unwrap_or("erro desconhecido")
-        );
+        return match &d.error {
+            Some(reason) => t!("Falhou: {reason}", reason),
+            None => status(d.status),
+        };
     }
     let mut parts = vec![match place {
-        Some(n) => format!("{n}º na fila"),
-        None if missing => "Apagado ou movido da pasta".to_owned(),
-        None => status(d.status).to_owned(),
+        Some(n) => t!("{n}º na fila", n),
+        None if missing => t!("Apagado ou movido da pasta"),
+        None => status(d.status),
     }];
     parts.push(match d.total_size {
         Some(t) if d.status != DownloadStatus::Completed => {
-            format!("{} de {}", bytes(d.downloaded), bytes(t))
+            t!(
+                "{done} de {total}",
+                done = bytes(d.downloaded),
+                total = bytes(t)
+            )
         }
         Some(t) => bytes(t),
         None => bytes(d.downloaded),
@@ -94,11 +145,11 @@ pub fn detail(d: &DownloadInfo, place: Option<usize>, missing: bool) -> String {
         parts.push(format!("{}/s", bytes(d.speed)));
         if let Some(t) = d.total_size {
             let left = t.saturating_sub(d.downloaded);
-            parts.push(format!("faltam {}", duration(left / d.speed)));
+            parts.push(t!("faltam {time}", time = duration(left / d.speed)));
         }
     }
     if d.status != DownloadStatus::Completed && !d.resumable && d.total_size.is_some() {
-        parts.push("sem retomada".to_owned());
+        parts.push(t!("sem retomada"));
     }
     if let Some(s) = &d.scan {
         parts.push(scan(s));
@@ -120,9 +171,14 @@ mod tests {
         assert_eq!(duration(3725), "1h02min");
         let brt = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
         let now = brt.with_ymd_and_hms(2026, 12, 21, 23, 0, 0).unwrap();
+        let dmy = DateOrder::of_pattern("dd/MM/yyyy");
         let at = |y, m, d, h| brt.with_ymd_and_hms(y, m, d, h, 5, 0).unwrap().timestamp();
-        assert_eq!(date(at(2026, 12, 21, 22), &now), "21/12 22:05");
-        assert_eq!(date(at(2025, 12, 31, 23), &now), "31/12/2025 23:05");
+        assert_eq!(date(at(2026, 12, 21, 22), &now, dmy), "21/12 22:05");
+        assert_eq!(date(at(2025, 12, 31, 23), &now, dmy), "31/12/2025 23:05");
+        let mdy = DateOrder::of_pattern("M/d/yyyy");
+        assert_eq!(date(at(2026, 12, 21, 22), &now, mdy), "12/21 22:05");
+        let ymd = DateOrder::of_pattern("yyyy-MM-dd");
+        assert_eq!(date(at(2025, 12, 31, 23), &now, ymd), "2025/12/31 23:05");
         let threat = ScanState::Threat {
             name: Some("Virus:Win32/X".into()),
         };

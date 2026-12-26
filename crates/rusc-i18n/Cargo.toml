@@ -1,0 +1,20 @@
+[package]
+name = "rusc-i18n"
+description = "Idiomas do Rusc Downloader: textos traduzidos do núcleo e da janela"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dirs.workspace = true
+# Idioma do Windows (o Slint já usa a mesma biblioteca).
+sys-locale = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

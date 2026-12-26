@@ -10,6 +10,7 @@
 
 use anyhow::{Context, Result, bail};
 use reqwest::Url;
+use rusc_i18n::t;
 use rusc_ipc::{DownloadId, VideoQuality};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -138,12 +139,12 @@ fn is_pinterest(host: &str) -> bool {
 /// ou "Post de x.com".
 pub fn placeholder_name(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
-    let what = if is_social_post(url) {
-        "Post"
+    let site = host.strip_prefix("www.").unwrap_or(host);
+    if is_social_post(url) {
+        t!("Post de {site}", site)
     } else {
-        "Vídeo"
-    };
-    format!("{what} de {}", host.strip_prefix("www.").unwrap_or(host))
+        t!("Vídeo de {site}", site)
+    }
 }
 
 /// Pasta de trabalho de um vídeo.
@@ -464,15 +465,22 @@ pub async fn run(
     let tmp = job.tmp_dir();
     tokio::fs::create_dir_all(&tmp)
         .await
-        .with_context(|| format!("não foi possível criar {}", tmp.display()))?;
+        .with_context(|| t!("não foi possível criar {path}", path = tmp.display()))?;
     let mut cmd = proc::command(&job.tools.ytdlp);
     cmd.args(args(job))
         .current_dir(&tmp)
         .env("TEMP", &tmp)
         .env("TMP", &tmp);
-    let (mut child, tree) = proc::spawn(&mut cmd).context("não foi possível iniciar o yt-dlp")?;
-    let stdout = child.stdout.take().context("yt-dlp sem saída")?;
-    let stderr = child.stderr.take().context("yt-dlp sem saída de erros")?;
+    let (mut child, tree) =
+        proc::spawn(&mut cmd).with_context(|| t!("não foi possível iniciar o yt-dlp"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .with_context(|| t!("yt-dlp sem saída"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .with_context(|| t!("yt-dlp sem saída de erros"))?;
     let errors = tokio::spawn(last_error(stderr));
 
     let mut lines = BufReader::new(stdout).split(b'\n');
@@ -492,7 +500,7 @@ pub async fn run(
                 let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
                 return Ok(None);
             }
-            l = lines.next_segment() => l.context("falha ao ler a saída do yt-dlp")?,
+            l = lines.next_segment() => l.with_context(|| t!("falha ao ler a saída do yt-dlp"))?,
         };
         let Some(line) = line else { break };
         let line = String::from_utf8_lossy(&line);
@@ -526,7 +534,10 @@ pub async fn run(
             if let Ok(file) = serde_json::from_str::<PathBuf>(json) {
                 // Só aceitamos um arquivo de dentro da nossa pasta.
                 if !file.starts_with(&job.work_dir) {
-                    bail!("o yt-dlp gravou fora da pasta esperada: {}", file.display());
+                    bail!(t!(
+                        "o yt-dlp gravou fora da pasta esperada: {path}",
+                        path = file.display()
+                    ));
                 }
                 files += 1;
                 items.push(Item::File(file));
@@ -535,7 +546,10 @@ pub async fn run(
             debug!("yt-dlp: {line}");
         }
     }
-    let status = child.wait().await.context("falha ao esperar o yt-dlp")?;
+    let status = child
+        .wait()
+        .await
+        .with_context(|| t!("falha ao esperar o yt-dlp"))?;
     let error = errors.await.unwrap_or_default();
     if whole {
         let (dir, url) = (tmp.clone(), job.url.clone());
@@ -557,10 +571,12 @@ pub async fn run(
             post = read => post?,
         };
         if post.videos > files {
-            bail!("o yt-dlp não conseguiu baixar um dos vídeos deste post");
+            bail!(t!("o yt-dlp não conseguiu baixar um dos vídeos deste post"));
         }
         if post.photos.is_empty() && items.is_empty() {
-            bail!("o Facebook não mostrou foto nem vídeo neste post sem login");
+            bail!(t!(
+                "o Facebook não mostrou foto nem vídeo neste post sem login"
+            ));
         }
         if let (0, Some(id)) = (files, &post.id) {
             on_update(Update::Info {
@@ -580,13 +596,15 @@ pub async fn run(
         bail!(
             "{}",
             error.map_or_else(
-                || format!("o yt-dlp terminou com erro ({status})"),
+                || t!("o yt-dlp terminou com erro ({status})", status),
                 |e| describe_error(&e)
             )
         );
     }
     if items.is_empty() {
-        bail!("nenhum vídeo para baixar neste link (transmissões ao vivo não são suportadas)");
+        bail!(t!(
+            "nenhum vídeo para baixar neste link (transmissões ao vivo não são suportadas)"
+        ));
     }
     Ok(Some(items))
 }
@@ -616,18 +634,19 @@ async fn last_error(stderr: impl AsyncRead + Unpin) -> Option<String> {
 fn describe_error(e: &str) -> String {
     let has = |s: &str| e.contains(s);
     if has("Unsupported URL") {
-        return "o yt-dlp não encontrou vídeo neste link".to_owned();
+        return t!("o yt-dlp não encontrou vídeo neste link");
     }
     if has("No video could be found in this tweet")
         || has("There is no video in this post")
         || has("No video formats found")
     {
-        return "nenhum vídeo ou foto encontrado neste link; se houver, clique em \
+        return t!(
+            "nenhum vídeo ou foto encontrado neste link; se houver, clique em \
                 \"Procurar atualizações\""
-            .to_owned();
+        );
     }
     if has("rate-limit") {
-        return "o site limitou os acessos sem login; tente de novo mais tarde".to_owned();
+        return t!("o site limitou os acessos sem login; tente de novo mais tarde");
     }
     // O yt-dlp sugere `--cookies` sempre que o login resolveria.
     if has("Sign in to confirm")
@@ -635,14 +654,17 @@ fn describe_error(e: &str) -> String {
         || has("Private video")
         || has("--cookies")
     {
-        return "o site exige login para este vídeo".to_owned();
+        return t!("o site exige login para este vídeo");
     }
     if has("Video unavailable") {
-        return "o vídeo não está disponível".to_owned();
+        return t!("o vídeo não está disponível");
     }
     let e = e.split("; please report this issue").next().unwrap_or(e);
     let short: String = e.chars().take(300).collect();
-    format!("{short} (se persistir, clique em \"Procurar atualizações\")")
+    t!(
+        "{short} (se persistir, clique em \"Procurar atualizações\")",
+        short
+    )
 }
 
 #[cfg(test)]

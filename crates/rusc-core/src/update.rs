@@ -11,6 +11,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use minisign_verify::{PublicKey, Signature};
 use reqwest::Client;
+use rusc_i18n::t;
 use std::path::{Path, PathBuf};
 use tokio::process::{Child, Command};
 
@@ -72,7 +73,7 @@ impl Updater {
         let version = tools::latest_release(&url).await?;
         // Ela vai virar nome de arquivo.
         if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-            bail!("versão inesperada no GitHub: {version}");
+            bail!(t!("versão inesperada no GitHub: {version}", version));
         }
         Ok(version)
     }
@@ -85,13 +86,16 @@ impl Updater {
         version: &str,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<PathBuf> {
-        let key = self.key.as_ref().context("este build não tem a chave")?;
+        let key = self
+            .key
+            .as_ref()
+            .with_context(|| t!("este build não tem a chave"))?;
         let file = format!("rusc-downloader-{version}-setup-x64.exe");
         let url = format!("{}/releases/download/v{version}/{file}", self.repo);
 
         let signature = tools::fetch_text(client, &format!("{url}.minisig"), MAX_SIGNATURE)
             .await
-            .context("não foi possível obter a assinatura da versão nova")?;
+            .with_context(|| t!("não foi possível obter a assinatura da versão nova"))?;
         let signature = Signature::decode(&signature).map_err(|_| bad_signature())?;
         // O nome é assinado junto: sem isto, um instalador antigo (de
         // assinatura válida) poderia ser oferecido como versão nova.
@@ -104,7 +108,7 @@ impl Updater {
         self.clean_up();
         tokio::fs::create_dir_all(&self.dir)
             .await
-            .with_context(|| format!("não foi possível criar {}", self.dir.display()))?;
+            .with_context(|| t!("não foi possível criar {path}", path = self.dir.display()))?;
         let path = self.dir.join(file);
         let result = tools::fetch_file(client, &url, &path, &mut progress, |chunk| {
             verifier.update(chunk);
@@ -129,7 +133,7 @@ impl Updater {
             ])
             .current_dir(&self.dir)
             .spawn()
-            .context("não foi possível abrir o instalador")
+            .with_context(|| t!("não foi possível abrir o instalador"))
     }
 
     /// Apaga o que sobrou da última atualização. O que estiver em uso fica
@@ -140,7 +144,9 @@ impl Updater {
 }
 
 fn bad_signature() -> anyhow::Error {
-    anyhow!("a assinatura do instalador não confere; nada foi instalado")
+    anyhow!(t!(
+        "a assinatura do instalador não confere; nada foi instalado"
+    ))
 }
 
 #[cfg(test)]

@@ -65,6 +65,7 @@ fn extension_ids(args: &[String]) -> Vec<String> {
 }
 
 fn run_bridge() -> anyhow::Result<()> {
+    rusc_i18n::set_language("");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

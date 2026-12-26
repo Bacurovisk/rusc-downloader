@@ -2,6 +2,7 @@
 //! opções de cada um. Quem confere e grava tudo é o núcleo.
 
 use crate::{MainWindow, PluginAsk, PluginFieldItem, PluginItem};
+use rusc_i18n::{t, tr};
 use rusc_ipc::{PluginInfo, Request};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -68,6 +69,12 @@ pub fn set(w: &MainWindow, list: Vec<PluginInfo>, reply: bool) {
     }
 }
 
+/// O idioma mudou.
+pub fn refresh(w: &MainWindow) {
+    let list = STATE.with_borrow(|s| s.plugins.clone());
+    set(w, list, false);
+}
+
 pub fn close(w: &MainWindow) {
     STATE.with_borrow_mut(|s| {
         s.ask = None;
@@ -96,8 +103,8 @@ fn official_dir() -> Option<PathBuf> {
 #[cfg(windows)]
 fn dialog(w: &MainWindow) -> impl FnOnce() -> Option<PathBuf> + Send + 'static {
     let mut dialog = rfd::FileDialog::new()
-        .set_title("Instalar plugin")
-        .add_filter("Plugin do Rusc (.zip ou plugin.json)", &["zip", "json"])
+        .set_title(t!("Instalar plugin"))
+        .add_filter(t!("Plugin do Rusc (.zip ou plugin.json)"), &["zip", "json"])
         .set_parent(&w.window().window_handle());
     if let Some(dir) = official_dir() {
         dialog = dialog.set_directory(dir);
@@ -134,16 +141,27 @@ pub fn preview(w: &MainWindow, p: &PluginInfo) {
         return;
     };
     let title = match &p.installed {
-        None => format!("Instalar \"{}\" {}?", p.name, p.version),
-        Some(old) if *old == p.version => format!("Reinstalar \"{}\" {old}?", p.name),
-        Some(old) => format!("Trocar \"{}\" {old} pela versão {}?", p.name, p.version),
+        None => t!(
+            "Instalar \"{name}\" {version}?",
+            name = tr(&p.name),
+            version = p.version
+        ),
+        Some(old) if *old == p.version => {
+            t!("Reinstalar \"{name}\" {old}?", name = tr(&p.name), old)
+        }
+        Some(old) => t!(
+            "Trocar \"{name}\" {old} pela versão {version}?",
+            name = tr(&p.name),
+            old,
+            version = p.version
+        ),
     };
     let ask = Ask::Install {
         id: p.id.clone(),
         path,
         hash: p.hash.clone(),
     };
-    open(w, ask, title, permissions(p), "Instalar e ligar");
+    open(w, ask, title, permissions(p), t!("Instalar e ligar"));
 }
 
 /// Caixa de seleção. Ligar algo que o usuário ainda não aprovou abre o painel.
@@ -151,14 +169,17 @@ pub fn toggle(w: &MainWindow, id: &str, on: bool) -> Option<Request> {
     let p = find(id)?;
     if on && p.changed {
         // Desfaz a marca: só liga depois da aprovação.
-        let list = STATE.with_borrow(|s| s.plugins.clone());
-        set(w, list, false);
+        refresh(w);
         let ask = Ask::Enable {
             id: p.id.clone(),
             hash: p.hash.clone(),
         };
-        let title = format!("Ligar \"{}\" {}?", p.name, p.version);
-        open(w, ask, title, permissions(&p), "Ligar");
+        let title = t!(
+            "Ligar \"{name}\" {version}?",
+            name = tr(&p.name),
+            version = p.version
+        );
+        open(w, ask, title, permissions(&p), t!("Ligar"));
         return None;
     }
     Some(Request::EnablePlugin {
@@ -170,9 +191,9 @@ pub fn toggle(w: &MainWindow, id: &str, on: bool) -> Option<Request> {
 
 pub fn ask_remove(w: &MainWindow, id: &str) {
     let Some(p) = find(id) else { return };
-    let title = format!("Remover \"{}\"?", p.name);
-    let text = "A pasta dele e as opções que você preencheu são apagadas.".to_owned();
-    open(w, Ask::Remove { id: p.id }, title, text, "Remover");
+    let title = t!("Remover \"{name}\"?", name = tr(&p.name));
+    let text = t!("A pasta dele e as opções que você preencheu são apagadas.");
+    open(w, Ask::Remove { id: p.id }, title, text, t!("Remover"));
 }
 
 /// O usuário confirmou o painel.
@@ -204,14 +225,14 @@ pub fn configure(w: &MainWindow, id: &str) {
         .iter()
         .map(|f| PluginFieldItem {
             key: f.key.as_str().into(),
-            label: f.label.as_str().into(),
+            label: tr(&f.label).into(),
             secret: f.secret,
             value: f.value.as_str().into(),
         })
         .collect();
     STATE.with_borrow_mut(|s| s.editing = Some(p.id));
     w.set_plugin_ask(PluginAsk {
-        title: format!("Opções de \"{}\"", p.name).into(),
+        title: t!("Opções de \"{name}\"", name = tr(&p.name)).into(),
         ..Default::default()
     });
     w.set_plugin_fields(ModelRc::new(VecModel::from(fields)));
@@ -233,7 +254,7 @@ fn find(id: &str) -> Option<PluginInfo> {
     STATE.with_borrow(|s| s.plugins.iter().find(|p| p.id == id).cloned())
 }
 
-fn open(w: &MainWindow, ask: Ask, title: String, text: String, confirm: &str) {
+fn open(w: &MainWindow, ask: Ask, title: String, text: String, confirm: String) {
     STATE.with_borrow_mut(|s| {
         s.ask = Some(ask);
         s.editing = None;
@@ -249,18 +270,18 @@ fn open(w: &MainWindow, ask: Ask, title: String, text: String, confirm: &str) {
 
 fn item_of(p: &PluginInfo) -> PluginItem {
     let title = if p.version.is_empty() {
-        p.name.clone()
+        tr(&p.name)
     } else {
-        format!("{} {}", p.name, p.version)
+        format!("{} {}", tr(&p.name), p.version)
     };
     let waiting = p.changed && p.error.is_none();
     PluginItem {
         id: p.id.as_str().into(),
         title: title.into(),
         detail: match &p.error {
-            Some(e) => format!("Erro: {e}"),
-            None if waiting => "Novo ou alterado: marque para ver o que ele pode fazer".to_owned(),
-            None => p.description.clone(),
+            Some(e) => t!("Erro: {e}", e),
+            None if waiting => t!("Novo ou alterado: marque para ver o que ele pode fazer"),
+            None => tr(&p.description),
         }
         .into(),
         failed: p.error.is_some(),
@@ -276,34 +297,39 @@ fn permissions(p: &PluginInfo) -> String {
     let sites = p.sites.join(", ");
     let mut lines = Vec::new();
     if !p.author.is_empty() {
-        lines.push(format!("Autor, segundo o próprio plugin: {}.", p.author));
+        lines.push(t!(
+            "Autor, segundo o próprio plugin: {author}.",
+            author = p.author
+        ));
     }
     if p.on_add {
-        lines.push(format!(
-            "• Vê os links de {sites} que você adiciona e pode trocá-los por outros."
+        lines.push(t!(
+            "• Vê os links de {sites} que você adiciona e pode trocá-los por outros.",
+            sites
         ));
     }
     if p.on_finish {
-        lines.push("• Fica sabendo o nome, o tamanho e o site de cada download concluído.".into());
+        lines.push(t!(
+            "• Fica sabendo o nome, o tamanho e o site de cada download concluído."
+        ));
     }
     if p.sites.is_empty() {
-        lines.push("• Não acessa nenhum site.".into());
+        lines.push(t!("• Não acessa nenhum site."));
     } else {
-        lines.push(format!("• Acessa {sites} e pode enviar dados para lá."));
+        lines.push(t!("• Acessa {sites} e pode enviar dados para lá.", sites));
     }
-    lines.push(
+    lines.push(t!(
         "Ele não vê seus arquivos, cookies, senhas nem links de outros sites. \
-         Só instale plugins de quem você confia."
-            .into(),
-    );
+            Só instale plugins de quem você confia."
+    ));
     lines.join("\n")
 }
 
 fn summary(list: &[PluginInfo]) -> String {
     match list.iter().filter(|p| p.enabled).count() {
-        0 => "nenhum ligado".to_owned(),
-        1 => "1 ligado".to_owned(),
-        n => format!("{n} ligados"),
+        0 => t!("nenhum ligado"),
+        1 => t!("1 ligado"),
+        n => t!("{n} ligados", n),
     }
 }
 

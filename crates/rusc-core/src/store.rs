@@ -5,6 +5,7 @@
 //! processo cair, no máximo baixamos de novo alguns segundos de dados.
 
 use anyhow::{Context, Result};
+use rusc_i18n::t;
 use rusc_ipc::{
     DownloadId, DownloadInfo, DownloadStatus, FinishAction, MAIN_QUEUE, MoveTo, QueueConfig,
     QueueId, Rule, ScanState, Schedule, Settings, VideoQuality,
@@ -244,7 +245,7 @@ fn now() -> i64 {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)
-            .with_context(|| format!("não foi possível abrir {}", path.display()))?;
+            .with_context(|| t!("não foi possível abrir {path}", path = path.display()))?;
         Self::init(conn)
     }
 
@@ -485,7 +486,10 @@ impl Store {
     /// Exclui a fila; os downloads dela vão para o fim da Principal.
     /// Devolve os ids movidos. A Principal não pode ser excluída.
     pub fn delete_queue(&self, id: QueueId) -> Result<Vec<DownloadId>> {
-        anyhow::ensure!(id != MAIN_QUEUE, "a fila Principal não pode ser excluída");
+        anyhow::ensure!(
+            id != MAIN_QUEUE,
+            t!("a fila Principal não pode ser excluída")
+        );
         let mut c = self.conn();
         let tx = c.transaction()?;
         let moved: Vec<DownloadId> = {
@@ -904,6 +908,9 @@ impl Store {
         if let Some(v) = get("update_check")? {
             s.update_check = v != "0";
         }
+        if let Some(v) = get("language")? {
+            s.language = v;
+        }
         Ok(s)
     }
 
@@ -922,6 +929,7 @@ impl Store {
             ),
             ("defender_scan", u8::from(s.defender_scan).to_string()),
             ("update_check", u8::from(s.update_check).to_string()),
+            ("language", s.language.clone()),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -1205,6 +1213,7 @@ mod tests {
             video_quality: VideoQuality::P1080,
             defender_scan: false,
             update_check: true,
+            language: String::new(),
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
         let changed = Settings {
@@ -1214,6 +1223,7 @@ mod tests {
             video_quality: VideoQuality::Audio,
             defender_scan: true,
             update_check: false,
+            language: "en".into(),
             ..d.clone()
         };
         s.save_settings(&changed).unwrap();

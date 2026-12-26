@@ -1,6 +1,7 @@
 //! Vídeo na janela: qualidades dos seletores e a faixa dos componentes.
 
 use crate::{MainWindow, format};
+use rusc_i18n::t;
 use rusc_ipc::{DownloadInfo, DownloadStatus, ToolProgress, ToolsInfo, UpdateCheck, VideoQuality};
 
 /// Seletor ao adicionar: 0 = automático/padrão, 1 em diante = [`VideoQuality::ALL`].
@@ -65,10 +66,10 @@ fn version_text(t: &ToolsInfo) -> String {
     }
     let state = match t.check {
         UpdateCheck::Never => return text,
-        UpdateCheck::Checking => "procurando atualizações...",
-        UpdateCheck::Failed => "não foi possível verificar",
-        UpdateCheck::Done if t.updates.is_empty() => "versão mais recente",
-        UpdateCheck::Done => "há atualização",
+        UpdateCheck::Checking => t!("procurando atualizações..."),
+        UpdateCheck::Failed => t!("não foi possível verificar"),
+        UpdateCheck::Done if t.updates.is_empty() => t!("versão mais recente"),
+        UpdateCheck::Done => t!("há atualização"),
     };
     format!("{text} · {state}")
 }
@@ -77,36 +78,46 @@ fn version_text(t: &ToolsInfo) -> String {
 fn texts(t: &ToolsInfo) -> (String, String) {
     if let Some(p) = &t.installing {
         let detail = if p.total == 0 {
-            "Conectando ao GitHub...".to_owned()
+            t!("Conectando ao GitHub...")
         } else if p.downloaded >= p.total {
-            "Conferindo e extraindo...".to_owned()
+            t!("Conferindo e extraindo...")
         } else {
-            format!(
-                "{} de {}",
-                format::bytes(p.downloaded),
-                format::bytes(p.total)
+            t!(
+                "{done} de {total}",
+                done = format::bytes(p.downloaded),
+                total = format::bytes(p.total)
             )
         };
-        return (format!("Instalando {}", p.name), detail);
+        return (t!("Instalando {name}", name = p.name), detail);
     }
     if t.missing.is_empty() {
         let list: Vec<String> = t
             .updates
             .iter()
-            .map(|u| format!("{} {} (você tem a {})", u.name, u.latest, u.current))
+            .map(|u| {
+                t!(
+                    "{name} {latest} (você tem a {current})",
+                    name = u.name,
+                    latest = u.latest,
+                    current = u.current
+                )
+            })
             .collect();
         let detail = match &t.error {
-            Some(e) => format!("Não deu certo: {e}"),
-            None => "Os sites de vídeo mudam sempre; a versão nova evita falhas".to_owned(),
+            Some(e) => t!("Não deu certo: {e}", e),
+            None => t!("Os sites de vídeo mudam sempre; a versão nova evita falhas"),
         };
-        return (format!("Versão nova: {}", list.join(", ")), detail);
+        return (t!("Versão nova: {list}", list = list.join(", ")), detail);
     }
-    let title = format!("Para baixar vídeos, falta: {}", t.missing.join(", "));
+    let title = t!(
+        "Para baixar vídeos, falta: {list}",
+        list = t.missing.join(", ")
+    );
     let detail = match &t.error {
-        Some(e) => format!("Não deu certo: {e}"),
-        None => format!(
-            "Cerca de {}, uma vez só, das páginas oficiais no GitHub",
-            format::bytes(t.download_size)
+        Some(e) => t!("Não deu certo: {e}", e),
+        None => t!(
+            "Cerca de {size}, uma vez só, das páginas oficiais no GitHub",
+            size = format::bytes(t.download_size)
         ),
     };
     (title, detail)
