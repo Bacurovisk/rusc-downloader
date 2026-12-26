@@ -202,7 +202,7 @@ ferramentas mudam o resultado.
 3. Carregue a pasta `extension` do repositório, como em [Carregar pela pasta](extensao.md#carregar-pela-pasta).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.5.0** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.6.0** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
@@ -252,7 +252,7 @@ logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.5.0` e `git push origin v0.5.0`.
+2. Crie e envie a tag: `git tag v0.6.0` e `git push origin v0.6.0`.
 3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
    *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
    a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
@@ -260,7 +260,7 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.5.0" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.6.0" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
