@@ -1,9 +1,10 @@
-# Textos para a Chrome Web Store
+# Textos para as lojas
 
-Para copiar no [painel do desenvolvedor](https://chrome.google.com/webstore/devconsole). O passo a passo está no
-[guia de desenvolvimento](../../docs/desenvolvimento.md#publicar-na-chrome-web-store).
+Para copiar no painel da [Chrome Web Store](https://chrome.google.com/webstore/devconsole), do
+[Edge](https://partner.microsoft.com/dashboard/microsoftedge/) e da [Mozilla](https://addons.mozilla.org/developers/).
+O passo a passo está no [guia de desenvolvimento](../../docs/desenvolvimento.md#publicar-na-chrome-web-store).
 
-## Página da loja
+## Página em português
 
 - **Idioma**: Português (Brasil)
 - **Categoria**: Ferramentas
@@ -12,7 +13,7 @@ Para copiar no [painel do desenvolvedor](https://chrome.google.com/webstore/devc
 - **URL da página inicial**: `https://github.com/Bacurovisk/rusc-downloader`
 - **URL de suporte**: `https://github.com/Bacurovisk/rusc-downloader/issues`
 
-**Descrição**:
+**Descrição** (no Firefox, troque `Segure Alt` por `Segure Ctrl`):
 
 > Envia os downloads do navegador para o Rusc Downloader, um gerenciador de downloads gratuito e de código aberto para Windows.
 >
@@ -23,10 +24,40 @@ Para copiar no [painel do desenvolvedor](https://chrome.google.com/webstore/devc
 > • Clique com o botão direito num link e escolha "Baixar com Rusc".
 > • Você decide o que capturar: tamanho mínimo, tipos de arquivo e sites ignorados.
 > • Segure Alt ao clicar para deixar um download com o navegador.
+> • Em português e inglês, seguindo o idioma do navegador.
 >
 > PRIVACIDADE: para baixar o arquivo, a extensão entrega ao Rusc, no seu próprio computador, o link, o nome do arquivo, a página de origem, os cookies desse link (inclusive os de login) e a identificação do navegador. Nada é enviado aos autores nem a terceiros. Sem anúncios e sem telemetria.
 >
 > Código-fonte (GPL-3.0): https://github.com/Bacurovisk/rusc-downloader
+
+## Página em inglês
+
+Vale para as três lojas. A descrição curta vem do pacote (`extension/_locales/en`).
+
+- **Idioma**: English
+- **Captura de tela** (1280 × 800): `assets/loja/regras-en.png`
+
+**Descrição** (no Firefox, troque `Hold Alt` por `Hold Ctrl`):
+
+> Sends your browser downloads to Rusc Downloader, a free and open source download manager for Windows.
+>
+> THE PROGRAM IS REQUIRED: first install Rusc Downloader on Windows 10 or 11 (64-bit): https://github.com/Bacurovisk/rusc-downloader/releases
+>
+> • When a download starts, Rusc takes over, using several connections and resuming if the internet drops.
+> • If Rusc does not answer, the browser continues the download as usual.
+> • Right-click a link and choose "Download with Rusc".
+> • You decide what to capture: minimum size, file types and ignored sites.
+> • Hold Alt while clicking to leave a download with the browser.
+> • Available in English and Brazilian Portuguese, following the browser language.
+>
+> PRIVACY: to download the file, the extension hands Rusc, on your own computer, the link, the file name, the page it came from, the cookies for that link (including sign-in cookies) and the browser identification. Nothing is sent to the authors or to third parties. No ads and no telemetry.
+>
+> Source code (GPL-3.0): https://github.com/Bacurovisk/rusc-downloader
+
+## Termos de pesquisa (só no Edge)
+
+- **Português**: `gerenciador de downloads`, `baixar arquivos`, `acelerar downloads`, `retomar download`
+- **Inglês**: `download manager`, `download accelerator`, `resume downloads`, `open source`
 
 ## Práticas de privacidade
 
@@ -75,4 +106,8 @@ para fins alheios à finalidade única e não usá-los para avaliar crédito.
 
 ## Instruções de teste (para o revisor)
 
-> The extension needs the free Windows program Rusc Downloader. 1) Install it from https://github.com/Bacurovisk/rusc-downloader/releases (no administrator rights needed). 2) Click the extension icon: it shows "Conectado ao Rusc". 3) Download any file larger than 1 MB: it is cancelled in the browser and continues in the Rusc window. Without the program, downloads stay in the browser.
+> The extension needs the free Windows program Rusc Downloader. 1) Install it from https://github.com/Bacurovisk/rusc-downloader/releases (no administrator rights needed). 2) Click the extension icon: it shows "Connected to Rusc" ("Conectado ao Rusc" in Portuguese). 3) Download any file larger than 1 MB: it is cancelled in the browser and continues in the Rusc window. Without the program, downloads stay in the browser.
+
+## Notas da versão 0.6.0 (para o revisor)
+
+> Changes in 0.6.0: the interface (toolbar popup, options page and context menu) is now available in English and Brazilian Portuguese through chrome.i18n and _locales. The default locale is now English. No new permissions, no remote code, and no change to how downloads are captured. All code is plain, unminified JavaScript.

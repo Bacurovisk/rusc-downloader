@@ -38,7 +38,7 @@ O repositório é um workspace Cargo com seis crates, mais a extensão, os plugi
 | `plugins/` | Plugins oficiais e o [guia para escrever um](../plugins/README.md). |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge, Brave e Firefox, a mesma pasta para todos (JavaScript puro, sem build). |
 | `installer/` | Instalador (Inno Setup), scripts que o geram e testam, e modelos dos manifestos do winget. |
-| `assets/` | Ícone dos executáveis e do instalador; em `assets/loja`, textos e imagem para a Chrome Web Store. |
+| `assets/` | Ícone dos executáveis e do instalador; em `assets/loja`, textos e imagens para as lojas da extensão. |
 
 ### Como um download funciona
 
@@ -289,7 +289,10 @@ Só o dono do projeto precisa disto. A loja atende Chrome e Brave; o Edge tem a
 4. Preencha o formulário com os textos de [`assets/loja/chrome.md`](../assets/loja/chrome.md) e envie para revisão.
 
 Para atualizar a extensão já publicada: na aba **Pacote** do item, envie o zip novo, com um número de versão
-maior, e mande para revisão. A versão anterior continua na loja até a nova ser aprovada.
+maior, e mande para revisão. A versão anterior continua na loja até a nova ser aprovada. Para trocar um pacote que
+ainda está **em análise**, cancele antes a revisão no menu ⋮ da página do item (**Cancelar revisão**); ela recomeça.
+
+A página da loja tem descrição e capturas próprias para cada idioma do pacote, escolhido no topo da página do item.
 
 ### Publicar na loja do Edge
 
@@ -304,6 +307,7 @@ recomeça.
 
 A loja só oferece a página nos idiomas que o pacote declara, nas pastas de `extension/_locales` (português e
 inglês). São as mesmas pastas que traduzem a interface da extensão, que segue o idioma do navegador.
+Cada idioma do pacote precisa de descrição e logotipo; a descrição curta vem do próprio pacote.
 
 ### Publicar na loja da Mozilla
 
