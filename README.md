@@ -65,9 +65,7 @@ instalar nada antes.
 > [!NOTE]
 > Os executáveis ainda **não têm assinatura digital**, então o SmartScreen pode mostrar "O Windows protegeu o
 > computador" na primeira vez. Clique em **Mais informações** e em **Executar assim mesmo**. Se quiser, antes
-> [confira o arquivo](#conferir-o-arquivo). O projeto está se inscrevendo na
-> [SignPath Foundation](https://signpath.org/) para ter essa assinatura: veja a
-> [Code signing policy](docs/assinatura.md) (política de assinatura).
+> [confira o arquivo](#conferir-o-arquivo).
 
 **Outras formas de instalar**
 
@@ -276,8 +274,7 @@ pasta.
 ## O que vem por aí
 
 - Vídeos: listas de reprodução inteiras e sites que exigem login.
-- Assinatura digital do Windows no programa e no instalador, para o SmartScreen. Depende da aprovação da SignPath
-  Foundation ([Code signing policy](docs/assinatura.md)).
+- Assinatura digital do Windows no instalador, para o SmartScreen.
 
 Tem uma ideia? [Conte aqui](../../issues/new/choose).
 
@@ -293,7 +290,7 @@ está em [ACCESSIBILITY.md](ACCESSIBILITY.md).
 | [`extension/`](extension) | A extensão do navegador |
 | [`plugins/`](plugins) | Os plugins oficiais e o guia para escrever um |
 | [`installer/`](installer) | O instalador e os scripts de publicação |
-| [`docs/`](docs) | [Guia](docs/guia.md), [extensão](docs/extensao.md), [desenvolvimento](docs/desenvolvimento.md) e [política de assinatura](docs/assinatura.md) |
+| [`docs/`](docs) | [Guia](docs/guia.md), [extensão](docs/extensao.md) e [desenvolvimento](docs/desenvolvimento.md) |
 
 ## Licença
 
