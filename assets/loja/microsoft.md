@@ -80,6 +80,8 @@ não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
 
 ## Página em inglês (Estados Unidos)
 
+**Capturas de tela** (`assets/loja/microsoft-en`): `janela.png`, `fila.png`, `regras.png` e `busca.png`
+
 **Short description**:
 
 > Lightweight, free and open source download manager: several connections per file, resume, scheduled queues and browser capture.
