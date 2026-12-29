@@ -12,7 +12,12 @@ authors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+dirs.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time"] }
+
+# Saber se esta cópia veio da Microsoft Store.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

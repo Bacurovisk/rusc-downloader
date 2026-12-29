@@ -48,6 +48,10 @@ pub fn refresh(w: &MainWindow) {
 
 /// Configurações: versão em uso e resultado da última verificação.
 fn version_text(u: &AppUpdate) -> String {
+    if rusc_ipc::app::is_packaged() {
+        let state = t!("atualizado pela Microsoft Store");
+        return t!("versão {version} · {state}", version = u.current, state);
+    }
     let state = match (u.check, &u.latest) {
         (UpdateCheck::Checking, _) => t!("procurando atualizações..."),
         (UpdateCheck::Failed, _) => t!("não foi possível verificar"),

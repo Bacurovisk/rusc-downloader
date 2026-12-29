@@ -4473,7 +4473,7 @@ dependencies = [
 name = "rusc-i18n"
 version = "0.6.0"
 dependencies = [
- "dirs",
+ "rusc-ipc",
  "sys-locale",
  "tempfile",
 ]
@@ -4482,10 +4482,12 @@ dependencies = [
 name = "rusc-ipc"
 version = "0.6.0"
 dependencies = [
+ "dirs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

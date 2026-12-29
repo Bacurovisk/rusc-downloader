@@ -908,6 +908,9 @@ impl Store {
         if let Some(v) = get("update_check")? {
             s.update_check = v != "0";
         }
+        if let Some(v) = get("browser_capture")? {
+            s.browser_capture = v != "0";
+        }
         if let Some(v) = get("language")? {
             s.language = v;
         }
@@ -929,6 +932,7 @@ impl Store {
             ),
             ("defender_scan", u8::from(s.defender_scan).to_string()),
             ("update_check", u8::from(s.update_check).to_string()),
+            ("browser_capture", u8::from(s.browser_capture).to_string()),
             ("language", s.language.clone()),
         ] {
             tx.execute(
@@ -1213,6 +1217,7 @@ mod tests {
             video_quality: VideoQuality::P1080,
             defender_scan: false,
             update_check: true,
+            browser_capture: true,
             language: String::new(),
         };
         assert_eq!(s.load_settings(d.clone()).unwrap(), d);
@@ -1223,6 +1228,7 @@ mod tests {
             video_quality: VideoQuality::Audio,
             defender_scan: true,
             update_check: false,
+            browser_capture: false,
             language: "en".into(),
             ..d.clone()
         };

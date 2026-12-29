@@ -181,7 +181,7 @@ fn languages_in(dir: Option<&Path>) -> Vec<(String, String)> {
 fn user_dir() -> Option<PathBuf> {
     let data = match std::env::var_os("RUSC_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => dirs::data_local_dir()?.join("Rusc Downloader"),
+        None => rusc_ipc::app::data_dir()?,
     };
     Some(data.join("languages"))
 }

@@ -7,6 +7,8 @@ Gera em dist\ tudo o que vai para um lançamento:
   winget\                                  manifestos para enviar ao winget
   firefox\                                 extensão para enviar à loja da Mozilla
   chrome\                                  extensão para enviar às lojas do Chrome e do Edge
+  msix\                                    pacotes da Microsoft Store: o de teste e, se o
+                                           installer\msix\identity.json estiver preenchido, o de envio
 
 Uso: .\installer\build.ps1
 Precisa do Rust, das Build Tools do Visual Studio e do Inno Setup 6
@@ -138,6 +140,45 @@ $manifest.background.PSObject.Properties.Remove('scripts')
 Write-Text $manifestPath ($manifest | ConvertTo-Json -Depth 5)
 New-Zip (Join-Path $chrome "rusc-downloader-$version-chrome-edge.zip") $chromeExt
 Remove-Item $chromeExt -Recurse
+
+# --- Microsoft Store (MSIX) ---
+$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+    Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+if (-not $sdk) { throw 'makeappx.exe não encontrado. Instale o Windows SDK pelas Build Tools do Visual Studio.' }
+$msix = Join-Path $dist 'msix'
+New-Item $msix -ItemType Directory | Out-Null
+
+function New-Msix([string]$Name, [string]$Publisher, [string]$PublisherName, [string]$DisplayName, [string]$File) {
+    $folder = Join-Path $msix 'app'
+    Copy-Item $stage $folder -Recurse
+    # Quem instala pela loja usa a extensão das lojas dos navegadores.
+    Remove-Item (Join-Path $folder 'extension') -Recurse
+    Copy-Item (Join-Path $PSScriptRoot 'msix/Assets') $folder -Recurse
+    # A loja exige que o primeiro número não seja 0 e que o último seja: a 0.6.0 vira 1.6.0.0.
+    $v = [version]$version
+    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'msix/AppxManifest.xml')).
+        Replace('@VERSION@', "$($v.Major + 1).$($v.Minor).$($v.Build).0")
+    foreach ($field in @{ NAME = $Name; PUBLISHER = $Publisher; PUBLISHER_NAME = $PublisherName; DISPLAY_NAME = $DisplayName }.GetEnumerator()) {
+        $text = $text.Replace("@$($field.Key)@", [Security.SecurityElement]::Escape($field.Value))
+    }
+    Write-Text (Join-Path $folder 'AppxManifest.xml') $text
+    # Índice dos ícones em cada tamanho.
+    $makepri = Join-Path $sdk.DirectoryName 'makepri.exe'
+    $config = Join-Path $PSScriptRoot 'msix/priconfig.xml'
+    Invoke-Checked { & $makepri new /pr $folder /cf $config /mn (Join-Path $folder 'AppxManifest.xml') /of (Join-Path $folder 'resources.pri') /o | Out-Null }
+    Invoke-Checked { & $sdk.FullName pack /o /d $folder /p (Join-Path $msix $File) | Out-Null }
+    Remove-Item $folder -Recurse
+}
+
+# Sem assinatura: este OID é o que deixa o Windows 11 instalar com
+# Add-AppxPackage -AllowUnsigned. Não serve para enviar à loja.
+New-Msix 'Bacurovisk.RuscDownloader.Teste' 'CN=RuscTeste, OID.2.25.311729368913984317654407730594956997722=1' `
+    'Bacurovisk' 'Rusc Downloader (teste)' "rusc-downloader-$version-teste.msix"
+$identity = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'msix/identity.json')) | ConvertFrom-Json
+if ($identity.name) {
+    # Também sem assinatura: quem assina é a loja.
+    New-Msix $identity.name $identity.publisher $identity.publisherName 'Rusc Downloader' "rusc-downloader-$version-store.msix"
+}
 
 # --- Instalador ---
 $iscc = @(

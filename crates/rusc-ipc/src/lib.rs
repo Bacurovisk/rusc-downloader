@@ -11,6 +11,7 @@
 //! No Windows o transporte é um named pipe local (`\\.\pipe\rusc-downloader`).
 //! Em outros sistemas (só para desenvolvimento) usamos um socket Unix.
 
+pub mod app;
 pub mod frame;
 pub mod plugin;
 pub mod protocol;

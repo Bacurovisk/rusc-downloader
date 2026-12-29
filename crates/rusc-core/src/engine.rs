@@ -298,6 +298,7 @@ impl Engine {
             video_quality: VideoQuality::default(),
             defender_scan: false,
             update_check: true,
+            browser_capture: true,
             language: String::new(),
         }
     }
@@ -1293,6 +1294,9 @@ impl Engine {
             }
             if let Some(on) = patch.update_check {
                 s.update_check = on;
+            }
+            if let Some(on) = patch.browser_capture {
+                s.browser_capture = on;
             }
             if let Some(code) = &patch.language {
                 s.language.clone_from(code);

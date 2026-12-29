@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-dirs.workspace = true
+rusc-ipc.workspace = true
 # Idioma do Windows (o Slint já usa a mesma biblioteca).
 sys-locale = "0.3"
 

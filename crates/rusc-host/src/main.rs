@@ -105,6 +105,7 @@ fn spawn_core() -> io::Result<()> {
         "rusc-core"
     });
     let mut cmd = std::process::Command::new(core);
+    cmd.arg(rusc_ipc::app::TRAY_ONLY);
     // Essencial: o stdin/stdout deste processo são o canal do navegador.
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

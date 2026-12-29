@@ -1,7 +1,7 @@
 # Política de privacidade
 
 Vale para o programa Rusc Downloader e para a extensão dele no Chrome, Edge, Brave e Firefox.
-Última atualização: 22 de dezembro de 2026. *English summary below.*
+Última atualização: 29 de dezembro de 2026. *English summary below.*
 
 **O Rusc não envia seus dados aos autores do projeto nem a terceiros**, a não ser que você ligue um plugin que
 faça isso (veja abaixo). Não há conta, telemetria, anúncios nem
@@ -28,15 +28,17 @@ navegador que as leva para os seus outros computadores.
 ## O que o programa guarda
 
 - A lista de downloads (link, página de origem, nome, pasta e datas) e as configurações ficam só no seu
-  computador, em `%LOCALAPPDATA%\Rusc Downloader`. Os cookies são apagados quando o download termina.
-- Remover um download da lista apaga o registro dele. A desinstalação pergunta se deve apagar o resto.
+  computador, em `%LOCALAPPDATA%\Rusc Downloader` (na versão da Microsoft Store, na pasta que o Windows reserva
+  para o programa). Os cookies são apagados quando o download termina.
+- Remover um download da lista apaga o registro dele. A desinstalação pergunta se deve apagar o resto; na
+  versão da Microsoft Store, o Windows apaga tudo ao desinstalar. Os arquivos baixados ficam.
 
 ## Com quem o programa se comunica
 
 - Com o site do arquivo que você pediu, que recebe os dados acima como receberia do navegador.
 - Com o GitHub, para procurar versões novas do Rusc e dos componentes de vídeo. Nenhum dado seu vai junto,
   além do que toda conexão mostra, como o endereço IP. A procura por versões do Rusc pode ser desligada nas
-  configurações.
+  configurações; a versão da Microsoft Store é atualizada pela loja e não faz essa procura.
 - Com os sites dos plugins que você instalar e ligar. Nenhum vem ligado. Antes de ligar, o Rusc mostra os sites e
   o que o plugin fica sabendo: os links que você adiciona desses sites ou o nome, o tamanho e o site de cada
   download concluído. O **Aviso no Telegram**, por exemplo, manda o nome e o tamanho para o Telegram. As opções

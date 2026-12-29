@@ -9,7 +9,8 @@ Para quem quer entender, compilar ou publicar o Rusc. Antes de enviar código, l
 | [Como um download funciona](#como-um-download-funciona) | [Gerar o instalador](#gerar-o-instalador) | [Publicar uma versão](#publicar-uma-versão) |
 | [Protocolo IPC](#protocolo-ipc) | [Testar a extensão a partir do código](#testar-a-extensão-a-partir-do-código) | [Chrome Web Store](#publicar-na-chrome-web-store) |
 | [Traduções](#traduções) | [Testar no Firefox](#testar-no-firefox) | [Loja do Edge](#publicar-na-loja-do-edge) |
-| [Escrever um plugin](../plugins/README.md) | | [Loja da Mozilla](#publicar-na-loja-da-mozilla) |
+| [Escrever um plugin](../plugins/README.md) | [Testar o pacote da Microsoft Store](#testar-o-pacote-da-microsoft-store) | [Loja da Mozilla](#publicar-na-loja-da-mozilla) |
+| | | [Microsoft Store](#publicar-na-microsoft-store) |
 
 ## Arquitetura
 
@@ -29,7 +30,7 @@ O repositório é um workspace Cargo com seis crates, mais a extensão, os plugi
 
 | Crate | Papel |
 |---|---|
-| `crates/rusc-ipc` | Protocolo: tipos das mensagens, enquadramento e transporte (named pipe). |
+| `crates/rusc-ipc` | Protocolo: tipos das mensagens, enquadramento e transporte (named pipe). Também diz se esta cópia veio da Microsoft Store e onde ficam os dados (`app.rs`). |
 | `crates/rusc-core` | Núcleo (`rusc-core.exe`): motor de download, filas e agendador, limite de velocidade, estado em SQLite e monitor da área de transferência. |
 | `crates/rusc-ui` | Janela (`rusc-ui.exe`): apenas cliente do núcleo; pode ser fechada sem parar os downloads. |
 | `crates/rusc-host` | Host de native messaging (`rusc-host.exe`): ponte entre a extensão e o núcleo; inicia o núcleo se ele estiver fechado. |
@@ -37,8 +38,8 @@ O repositório é um workspace Cargo com seis crates, mais a extensão, os plugi
 | `crates/rusc-i18n` | Textos traduzidos (`lang/*.txt`), usados pelo núcleo, pela bandeja e pela janela. |
 | `plugins/` | Plugins oficiais e o [guia para escrever um](../plugins/README.md). |
 | `extension/` | Extensão Manifest V3 para Chrome, Edge, Brave e Firefox, a mesma pasta para todos (JavaScript puro, sem build). |
-| `installer/` | Instalador (Inno Setup), scripts que o geram e testam, e modelos dos manifestos do winget. |
-| `assets/` | Ícone dos executáveis e do instalador; em `assets/loja`, textos e imagens para as lojas da extensão. |
+| `installer/` | Instalador (Inno Setup), scripts que o geram e testam, modelos dos manifestos do winget e o pacote da Microsoft Store (`msix`). |
+| `assets/` | Ícone dos executáveis e do instalador; em `assets/loja`, textos e imagens para as lojas da extensão e para a Microsoft Store. |
 
 ### Como um download funciona
 
@@ -108,7 +109,8 @@ download (`state`: `scanning`, `clean`, `threat`, `removed` ou `failed`). A veri
 `defender_scan` em `get_settings`/`set_settings`. `get_antivirus` diz se outro antivírus está no
 lugar do Defender (`replacing_defender`).
 `clipboard_offer` (`url`, `file_name`, `video`) pede à janela para oferecer um link copiado; a opção é
-`clipboard_monitor` em `get_settings`/`set_settings`. O idioma é `language` (vazio = o do Windows).
+`clipboard_monitor` em `get_settings`/`set_settings`. `browser_capture` liga o registro nos navegadores e só vale na
+cópia da Microsoft Store; na outra, quem registra é o instalador. O idioma é `language` (vazio = o do Windows).
 Horários em minutos desde a meia-noite; `days` usa um bit por dia (bit 0 = segunda ... bit 6 = domingo). Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](../crates/rusc-ipc/src/protocol.rs).
 Pelo `rusc-host` (ou seja, vindo do navegador) só passam `hello`, `add` e `show_window`.
@@ -164,7 +166,8 @@ O `-ExecutionPolicy Bypass` vale só para esse comando: o Windows vem com a exec
 ("a execução de scripts foi desabilitada neste sistema") e, assim, não é preciso mudar isso no PC.
 
 Tudo sai em `dist\`: o instalador, o zip portátil, o manifesto do Scoop, os do winget, os pacotes
-da extensão para as lojas (`dist\firefox` e `dist\chrome`) e o `SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
+da extensão para as lojas (`dist\firefox` e `dist\chrome`), os da Microsoft Store (`dist\msix`, feitos com o
+Windows SDK) e o `SHA256SUMS`. Os executáveis são compilados sem depender do Visual C++ Redistributable.
 
 O CI roda o mesmo script a cada push e depois o `installer\test.ps1`, que instala, atualiza com o
 programa aberto e desinstala numa máquina limpa, conferindo arquivos, registro e processos. O
@@ -175,6 +178,23 @@ Rusc**: ele termina desinstalando o programa.
 caminhos locais ficam fora dos arquivos (todos levam a data do commit). Compilar o mesmo commit com as
 mesmas versões do Visual Studio e do Inno Setup deve dar os mesmos hashes; versões diferentes dessas
 ferramentas mudam o resultado.
+
+### Testar o pacote da Microsoft Store
+
+`dist\msix\rusc-downloader-<versão>-teste.msix` não tem assinatura e se instala no Windows 11 com outro nome,
+**Rusc Downloader (teste)**. Feche antes o Rusc que estiver aberto (as duas cópias usam o mesmo canal) e, num
+PowerShell **como administrador**:
+
+```powershell
+Add-AppxPackage -AllowUnsigned .\dist\msix\rusc-downloader-0.6.0-teste.msix
+```
+
+Abra-o pelo menu Iniciar. Para remover, desmarque **Captura pelo navegador** nas configurações dele, desinstale como
+qualquer aplicativo e rode o `rusc-host.exe --install` da cópia que você usa: o registro dos navegadores é um só.
+
+Dentro do pacote, o que um programa grava no registro fica escondido dos outros. A captura só funciona porque o
+[`AppxManifest.xml`](../installer/msix/AppxManifest.xml) libera as quatro chaves em que os navegadores procuram o
+`rusc-host.exe` (permissão `unvirtualizedResources`, que a Microsoft aprova caso a caso).
 
 ## Testar a extensão
 
@@ -322,3 +342,27 @@ Só o dono do projeto precisa disto, com uma conta em [addons.mozilla.org](https
 
 O ID `rusc-downloader@bacurovisk.github.io`, no `manifest.json`, é o que o `rusc-host` autoriza: não o
 mude depois de publicar.
+
+### Publicar na Microsoft Store
+
+Só o dono do projeto precisa disto. A conta é aberta de graça, como **desenvolvedor individual**, em
+[storedeveloper.microsoft.com](https://storedeveloper.microsoft.com/), com documento e selfie.
+
+**Uma vez só:**
+
+1. No [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), crie um produto do tipo
+   **MSIX or PWA app** e reserve o nome **Rusc Downloader**. A reserva vence se nada for enviado em 3 meses.
+2. Na página de identidade do produto (**Product identity**), copie três valores para o
+   [`installer/msix/identity.json`](../installer/msix/identity.json), exatamente como aparecem:
+   `Package/Identity/Name` em `name`, `Package/Identity/Publisher` em `publisher` e
+   `Package/Properties/PublisherDisplayName` em `publisherName`. Não são segredos: vão dentro de todo pacote publicado.
+
+**A cada versão:**
+
+1. Rode o `installer\build.ps1`, ou baixe o artefato `rusc-downloader-windows-x64` da página da execução do CI. O
+   pacote é o `dist\msix\rusc-downloader-<versão>-store.msix`; quem o assina é a loja.
+2. No Partner Center, crie um envio, troque o pacote e preencha com os textos de
+   [`assets/loja/microsoft.md`](../assets/loja/microsoft.md).
+
+A loja não aceita versão que comece com 0 e reserva o quarto número. Por isso o script soma 1 ao primeiro: a 0.6.0
+vira 1.6.0.0. O `-teste.msix` não serve para enviar.

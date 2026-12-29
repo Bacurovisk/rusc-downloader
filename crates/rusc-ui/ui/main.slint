@@ -318,6 +318,9 @@ export component MainWindow inherits Window {
 
     // Versão nova do próprio Rusc.
     in-out property <bool> update-check: true;
+    // Cópia da Microsoft Store: ela mesma atualiza o Rusc.
+    in property <bool> from-store;
+    in-out property <bool> browser-capture: true;
     in property <bool> app-visible;
     in property <bool> app-installing;
     in property <bool> app-checking;
@@ -390,6 +393,7 @@ export component MainWindow inherits Window {
     callback dismiss-tools();
     callback update-tools();
     callback set-update-check(bool);
+    callback set-browser-capture(bool);
     callback check-app-update();
     callback install-app-update();
     callback open-update-page();
@@ -1012,7 +1016,7 @@ export component MainWindow inherits Window {
                 SettingRow {
                     label: "Rusc Downloader";
                     note: root.app-version-text;
-                    Button {
+                    if !root.from-store: Button {
                         width: 170px;
                         text: T.t("Procurar atualizações");
                         enabled: !root.app-installing && !root.app-checking;
@@ -1022,12 +1026,21 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                CheckBox {
+                if !root.from-store: CheckBox {
                     height: 32px;
                     text: T.t("Avisar quando houver versão nova do Rusc");
                     checked <=> root.update-check;
                     toggled => {
                         root.set-update-check(self.checked);
+                    }
+                }
+
+                if root.from-store: CheckBox {
+                    height: 32px;
+                    text: T.t("Captura pelo navegador (desligue antes de desinstalar o Rusc)");
+                    checked <=> root.browser-capture;
+                    toggled => {
+                        root.set-browser-capture(self.checked);
                     }
                 }
 

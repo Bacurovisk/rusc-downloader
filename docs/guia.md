@@ -8,6 +8,7 @@ Tudo o que o Rusc faz, em detalhes. Para instalar e conhecer o programa, comece 
 | [Vídeos e redes sociais](#vídeos-yt-dlp) | [Ação ao terminar uma fila](#ação-ao-terminar-uma-fila) | [Bandeja do sistema](#bandeja-do-sistema) |
 | [Área de transferência](#área-de-transferência) | [Regras automáticas](#regras-automáticas) | [Atualizações do Rusc](#atualizações-do-rusc) |
 | [Extensão do navegador](extensao.md) | [Idiomas](#idiomas) | [Plugins](#plugins-experimental) |
+| | | [Versão da Microsoft Store](#versão-da-microsoft-store) |
 
 ## Janela
 
@@ -338,6 +339,23 @@ cópia. No Scoop, feche o Rusc na bandeja e use `scoop update rusc-downloader`.
 
 A extensão instalada pela loja é atualizada pelo próprio navegador. Se você a carregou pela pasta,
 recarregue-a depois de atualizar o Rusc (veja [Carregar pela pasta](extensao.md#carregar-pela-pasta)).
+
+## Versão da Microsoft Store
+
+Ainda não publicada. É o mesmo Rusc, num pacote (MSIX) para o Windows 11, com estas diferenças:
+
+- **Atualizações** vêm pela loja. A janela não procura versões novas do Rusc; os componentes de vídeo continuam
+  sendo atualizados por ela. O número da versão na loja tem 1 a mais no começo: a 0.6.0 aparece lá como 1.6.0.
+- **Captura pelo navegador**: não há instalador, então o próprio Rusc se registra nos navegadores ao abrir. Abra-o uma
+  vez depois de instalar.
+- **Antes de desinstalar**, desmarque **Captura pelo navegador** nas configurações: o Windows não remove esse
+  registro sozinho. Se esquecer, nada quebra, os navegadores só deixam de encontrar o Rusc e baixam normalmente.
+- **Iniciar com o Windows** aparece em **Configurações do Windows → Aplicativos → Inicialização**. Se você desligar
+  por lá, só dá para religar por lá.
+- **Pasta de dados**: `%LOCALAPPDATA%\Packages\<nome do pacote>\LocalState`, no lugar de
+  `%LOCALAPPDATA%\Rusc Downloader`. O Windows a apaga ao desinstalar; os arquivos baixados ficam.
+- **Use uma só.** A versão da loja começa com a lista vazia e não abre junto com a do instalador. Quem trocar deve
+  desinstalar a outra e, depois, abrir a que ficou.
 
 ## Plugins (experimental)
 

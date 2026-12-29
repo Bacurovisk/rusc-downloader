@@ -274,7 +274,9 @@ pasta.
 ## O que vem por aí
 
 - Vídeos: listas de reprodução inteiras e sites que exigem login.
-- Assinatura digital do Windows no instalador, para o SmartScreen.
+- Versão na Microsoft Store, para o Windows 11, em preparação. Quem assina é a loja, sem o aviso do
+  SmartScreen.
+- Assinatura digital do Windows no instalador, também para o SmartScreen.
 
 Tem uma ideia? [Conte aqui](../../issues/new/choose).
 
@@ -289,7 +291,7 @@ está em [ACCESSIBILITY.md](ACCESSIBILITY.md).
 | [`crates/`](crates) | O programa: núcleo, janela, ponte com o navegador, executor de plugins, traduções e protocolo |
 | [`extension/`](extension) | A extensão do navegador |
 | [`plugins/`](plugins) | Os plugins oficiais e o guia para escrever um |
-| [`installer/`](installer) | O instalador e os scripts de publicação |
+| [`installer/`](installer) | O instalador, o pacote da Microsoft Store e os scripts de publicação |
 | [`docs/`](docs) | [Guia](docs/guia.md), [extensão](docs/extensao.md) e [desenvolvimento](docs/desenvolvimento.md) |
 
 ## Licença

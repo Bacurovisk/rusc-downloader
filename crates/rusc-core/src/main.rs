@@ -22,6 +22,8 @@
 mod autostart;
 #[cfg(windows)]
 mod clipwatch;
+#[cfg(windows)]
+mod package;
 mod quit;
 #[cfg(windows)]
 mod tray;
@@ -31,6 +33,7 @@ use rusc_core::plugins::{self, Network};
 use rusc_core::tools::Tools;
 use rusc_core::update::Updater;
 use rusc_core::{Engine, Store, http, server};
+use rusc_ipc::app;
 use rusc_ipc::transport::{self, Listener};
 use rusc_ipc::{Request, RequestEnvelope, ServerMessage, read_message, write_message};
 use std::io::IsTerminal;
@@ -44,9 +47,7 @@ use tracing_subscriber::EnvFilter;
 fn data_dir() -> Result<PathBuf> {
     let dir = match std::env::var_os("RUSC_DATA_DIR") {
         Some(d) => PathBuf::from(d),
-        None => dirs::data_local_dir()
-            .context("pasta de dados do usuário não encontrada")?
-            .join("Rusc Downloader"),
+        None => app::data_dir().context("pasta de dados do usuário não encontrada")?,
     };
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("não foi possível criar {}", dir.display()))?;
@@ -73,7 +74,13 @@ fn main() -> ExitCode {
     if arg.as_deref() == Some("--quit") {
         return quit::run();
     }
-    let open_window = arg.as_deref() == Some("--open");
+    let open_window = match arg.as_deref() {
+        Some("--open") => true,
+        // O menu Iniciar abre a cópia da loja sem argumentos.
+        #[cfg(windows)]
+        None => app::is_packaged() && !package::started_with_windows(),
+        _ => false,
+    };
     let dir = match data_dir() {
         Ok(d) => d,
         Err(e) => {
@@ -116,7 +123,10 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     let engine = Engine::new(store, http::build_client()?, Engine::default_settings())?;
     rusc_i18n::set_language(&engine.settings().language);
     engine.set_tools(Tools::new(dir.join("tools")));
-    engine.set_updater(Updater::new(dir.join("update")));
+    // A cópia da loja é atualizada pela própria loja.
+    if !app::is_packaged() {
+        engine.set_updater(Updater::new(dir.join("update")));
+    }
     engine.set_plugins(dir.join("plugins"), plugins::runner()?, Network::Public)?;
     engine.set_power(rusc_core::power::run);
     engine.start()?;
@@ -124,6 +134,10 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     if let Err(e) = clipwatch::start(ClipboardActions(engine.clone())) {
         // O resto do núcleo funciona sem isso.
         tracing::warn!("área de transferência não monitorada: {e:#}");
+    }
+    #[cfg(windows)]
+    if app::is_packaged() {
+        rt.spawn(package::keep_capture(engine.clone()));
     }
     info!("núcleo pronto (dados em {})", dir.display());
 

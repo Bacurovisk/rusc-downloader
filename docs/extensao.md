@@ -5,7 +5,8 @@ Para Chrome, Edge, Brave e Firefox. No Firefox alguns detalhes são diferentes: 
 
 ## Instalar a extensão
 
-O instalador do Rusc já registra o `rusc-host.exe` nos navegadores. Falta a extensão, uma vez só:
+O instalador do Rusc já registra o `rusc-host.exe` nos navegadores (a [versão da Microsoft
+Store](guia.md#versão-da-microsoft-store) faz isso ao abrir). Falta a extensão, uma vez só:
 
 - **Chrome e Brave**: abra a página do Rusc na [Chrome Web Store](https://chromewebstore.google.com/detail/rusc-downloader/nolnkpgjmjgjnlchkjglelpeffgcedak)
   e clique em **Usar no Chrome** (no Brave, o botão equivalente).

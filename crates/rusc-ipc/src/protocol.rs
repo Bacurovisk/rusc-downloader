@@ -573,6 +573,10 @@ pub struct Settings {
     /// Procurar versões novas do próprio Rusc ao abrir e uma vez por dia.
     #[serde(default = "yes")]
     pub update_check: bool,
+    /// Registrar a captura nos navegadores. Só vale na cópia da Microsoft
+    /// Store; nas outras, quem cuida disso é o instalador.
+    #[serde(default = "yes")]
+    pub browser_capture: bool,
     /// Código do idioma dos textos ("en"). Vazio = o do Windows.
     #[serde(default)]
     pub language: String,
@@ -603,6 +607,8 @@ pub struct SettingsPatch {
     pub defender_scan: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_check: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_capture: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 }

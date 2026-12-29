@@ -214,6 +214,16 @@ fn main() -> anyhow::Result<()> {
             }));
         });
     }
+    window.set_from_store(rusc_ipc::app::is_packaged());
+    {
+        let tx = cmd_tx.clone();
+        window.on_set_browser_capture(move |on| {
+            let _ = tx.send(Request::SetSettings(SettingsPatch {
+                browser_capture: Some(on),
+                ..Default::default()
+            }));
+        });
+    }
     {
         let tx = cmd_tx.clone();
         let weak = window.as_weak();
@@ -589,6 +599,7 @@ fn apply(weak: &Weak<MainWindow>, update: UiUpdate) {
                 w.set_clipboard_monitor(s.clipboard_monitor);
                 w.set_defender_scan(s.defender_scan);
                 w.set_update_check(s.update_check);
+                w.set_browser_capture(s.browser_capture);
                 w.set_video_quality(video::index_of(s.video_quality));
                 if !s.clipboard_monitor {
                     clear_offer(&w);
@@ -962,6 +973,7 @@ fn spawn_core() -> std::io::Result<()> {
         "rusc-core"
     });
     let mut cmd = std::process::Command::new(core);
+    cmd.arg(rusc_ipc::app::TRAY_ONLY);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
