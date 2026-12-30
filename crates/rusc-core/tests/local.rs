@@ -5,11 +5,13 @@ use rusc_core::local::{self, Pairing};
 use rusc_core::{Engine, Store, http};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 const KEY: [u8; 16] = [7; 16];
+const PROBE: Duration = Duration::from_millis(500);
 
 fn mac(key: &[u8], parts: &[&str]) -> String {
     let mut m = Hmac::<Sha256>::new_from_slice(key).unwrap();
@@ -25,18 +27,25 @@ fn hex(b: &[u8]) -> String {
 }
 
 async fn post(port: u16, path: &str, body: &Value) -> (u16, Value) {
+    try_post(port, path, body).await.unwrap()
+}
+
+/// Dá erro se a porta estiver fechada ou fechar no meio da conversa.
+async fn try_post(port: u16, path: &str, body: &Value) -> std::io::Result<(u16, Value)> {
     let body = body.to_string();
-    let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await?;
     let text = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: moz-extension://x\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    s.write_all(text.as_bytes()).await.unwrap();
+    s.write_all(text.as_bytes()).await?;
     let mut out = String::new();
-    s.read_to_string(&mut out).await.unwrap();
-    let status = out[9..12].parse().unwrap();
-    let body = out.split_once("\r\n\r\n").unwrap().1;
-    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    s.read_to_string(&mut out).await?;
+    let (head, body) = out
+        .split_once("\r\n\r\n")
+        .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+    let status = head[9..12].parse().unwrap();
+    Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
 }
 
 fn call(key: &[u8], port: u16, nonce: &str, payload: &str) -> Value {
@@ -131,9 +140,9 @@ async fn port_follows_the_setting() {
     // Outro programa pode estar numa das portas: procura a nossa.
     let ours = async || {
         for port in local::PORTS {
-            if TcpStream::connect(("127.0.0.1", port)).await.is_ok()
-                && post(port, "/hello", &hello).await.0 == 200
-            {
+            // O Windows insiste por uns 2 s numa porta fechada.
+            let probe = tokio::time::timeout(PROBE, try_post(port, "/hello", &hello)).await;
+            if matches!(probe, Ok(Ok((200, _)))) {
                 return true;
             }
         }
@@ -144,7 +153,7 @@ async fn port_follows_the_setting() {
             if ours().await == want {
                 return true;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         false
     };
