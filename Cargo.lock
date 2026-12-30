@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "rusc-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4483,7 +4483,7 @@ dependencies = [
 
 [[package]]
 name = "rusc-host"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4499,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "rusc-i18n"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "rusc-ipc",
  "sys-locale",
@@ -4508,7 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "rusc-ipc"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "dirs",
  "serde",
@@ -4520,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "rusc-plugin"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "mlua",
  "reqwest",
@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "rusc-ui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "chrono",

@@ -108,9 +108,9 @@ para fins alheios à finalidade única e não usá-los para avaliar crédito.
 
 > The extension needs the free Windows program Rusc Downloader. 1) Install it from https://github.com/Bacurovisk/rusc-downloader/releases (no administrator rights needed). 2) Click the extension icon: it shows "Connected to Rusc" ("Conectado ao Rusc" in Portuguese). 3) Download any file larger than 1 MB: it is cancelled in the browser and continues in the Rusc window. Without the program, downloads stay in the browser.
 
-## Notas da próxima versão (para o revisor)
+## Notas da versão 0.7.0 (para o revisor)
 
-> New: support for the Microsoft Store edition of Rusc Downloader, which cannot register a native messaging host. After the user clicks "Connect" and accepts the question shown by the program, the extension talks to it over http://127.0.0.1 (ports 47600 to 47603), only on the same computer. Both sides authenticate every exchange with HMAC-SHA256 and a key generated locally. Native messaging is still tried first and works as before. No new permissions, no remote code. All code is plain, unminified JavaScript.
+> New in 0.7.0: support for the Microsoft Store edition of Rusc Downloader, which cannot register a native messaging host. After the user clicks "Connect" and accepts the question shown by the program, the extension talks to it over http://127.0.0.1 (ports 47600 to 47603), only on the same computer. Both sides authenticate every exchange with HMAC-SHA256 and a key generated locally. Native messaging is still tried first and works as before. No new permissions, no remote code. All code is plain, unminified JavaScript.
 
 ## Notas da versão 0.6.0 (para o revisor)
 

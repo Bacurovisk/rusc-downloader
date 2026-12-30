@@ -208,7 +208,7 @@ ferramentas mudam o resultado.
 PowerShell **como administrador**:
 
 ```powershell
-Add-AppxPackage -AllowUnsigned .\dist\msix\rusc-downloader-0.6.0-teste.msix
+Add-AppxPackage -AllowUnsigned .\dist\msix\rusc-downloader-0.7.0-teste.msix
 ```
 
 Abra-o pelo menu Iniciar. Se a outra cópia do Rusc estiver instalada, rode antes o `rusc-host.exe --uninstall` dela:
@@ -243,7 +243,7 @@ Para voltar, desinstale o pacote como qualquer aplicativo e rode o `rusc-host.ex
 3. Carregue a pasta `extension` do repositório, como em [Carregar pela pasta](extensao.md#carregar-pela-pasta).
 
 4. Teste:
-   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.6.0** (se o núcleo estava
+   - Clique no ícone da extensão: deve aparecer **Conectado ao Rusc 0.7.0** (se o núcleo estava
      fechado, ele é iniciado e aparece na bandeja).
    - Baixe um arquivo grande (> 1 MB): ele deve sumir do navegador e aparecer na janela do Rusc.
    - Clique com o botão direito num link → **Baixar com Rusc**.
@@ -293,7 +293,7 @@ logo no começo.
 
 1. Ajuste a versão no `Cargo.toml` (`[workspace.package]`) e no `extension/manifest.json` (o script
    recusa se forem diferentes), rode `cargo check` para atualizar o `Cargo.lock` e faça o commit.
-2. Crie e envie a tag: `git tag v0.6.0` e `git push origin v0.6.0`.
+2. Crie e envie a tag: `git tag v0.7.0` e `git push origin v0.7.0`.
 3. O fluxo `release.yml` compila, testa, assina o instalador (`.minisig`) e cria um **rascunho** em
    *Releases*. Revise e clique em **Publish release**. A partir daí os Rusc instalados passam a oferecer
    a versão nova, e o Scoop já a instala. Não apague o `.minisig`: sem ele a atualização é recusada.
@@ -301,7 +301,7 @@ logo no começo.
 
    ```powershell
    winget validate --manifest .\winget
-   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.6.0" .\winget
+   wingetcreate submit --prtitle "Update: Bacurovisk.RuscDownloader to 0.7.0" .\winget
    ```
 
    O `wingetcreate` (`winget install wingetcreate`) abre o pedido no repositório da Microsoft com a sua
@@ -382,7 +382,8 @@ Só o dono do projeto precisa disto. A conta é aberta de graça, como **desenvo
 
 1. Rode o `installer\build.ps1`, ou baixe o artefato `rusc-downloader-windows-x64` da página da execução do CI. O
    pacote é o `dist\msix\rusc-downloader-<versão>-store.msix`; quem o assina é a loja.
-2. No Partner Center, crie um envio, troque o pacote e preencha com os textos de
+2. Se a extensão também mudou, espere a versão nova dela aparecer na loja do Edge: o revisor a instala por lá.
+3. No Partner Center, crie um envio, troque o pacote e preencha com os textos de
    [`assets/loja/microsoft.md`](../assets/loja/microsoft.md).
 
 A loja não aceita versão que comece com 0 e reserva o quarto número. Por isso o script soma 1 ao primeiro: a 0.6.0

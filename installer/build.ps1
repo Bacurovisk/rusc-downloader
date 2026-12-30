@@ -123,7 +123,16 @@ New-Zip $zipPath $stage
 # página do lançamento: sem a assinatura dela, o Firefox não o instala.
 $firefox = Join-Path $dist 'firefox'
 New-Item $firefox -ItemType Directory | Out-Null
-New-Zip (Join-Path $firefox "rusc-downloader-$version-firefox.zip") (Join-Path $stage 'extension')
+$firefoxExt = Join-Path $firefox 'extension'
+Copy-Item (Join-Path $stage 'extension') $firefoxExt -Recurse
+$manifestPath = Join-Path $firefoxExt 'manifest.json'
+$manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+# Só o Chrome, o Edge e o Brave usam estes campos; o Firefox avisa que não os conhece.
+$manifest.PSObject.Properties.Remove('key')
+$manifest.PSObject.Properties.Remove('minimum_chrome_version')
+Write-Text $manifestPath ($manifest | ConvertTo-Json -Depth 5)
+New-Zip (Join-Path $firefox "rusc-downloader-$version-firefox.zip") $firefoxExt
+Remove-Item $firefoxExt -Recurse
 
 # O mesmo zip serve à Chrome Web Store e à loja do Edge. Vai sem "key" (é a
 # loja que define o ID) e sem o que é só do Firefox: o Edge recusa
