@@ -18,12 +18,23 @@ permissão.
 - **Política de privacidade**: `https://github.com/Bacurovisk/rusc-downloader/blob/main/PRIVACY.md`
 - **Site**: `https://github.com/Bacurovisk/rusc-downloader`
 - **Suporte**: `https://github.com/Bacurovisk/rusc-downloader/issues`
+- **Declarações do produto**: desmarque **alternate drives or removable storage** (instalação em outro disco, não
+  testada) e **automatic backups to OneDrive** (a pasta de dados tem cookies de downloads em andamento). Deixe as
+  outras desmarcadas.
 
 ## Classificação etária
 
 Responda ao questionário como um **utilitário**: sem violência, sexo, drogas, apostas nem linguagem imprópria, sem
 compras, sem conversa entre usuários e sem localização. Se perguntarem se dá acesso à internet ou a conteúdo que
 não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
+
+## Logotipos da Store
+
+Os mesmos arquivos nas duas páginas, em português e em inglês. Os outros campos ficam vazios: a loja usa os ícones
+do pacote.
+
+- **Arte de pôster 9:16** (1440 × 2160): `assets/loja/microsoft-poster.png`
+- **Arte de caixa 1:1** (2160 × 2160): `assets/loja/microsoft-caixa.png`
 
 ## Página em português (Brasil)
 
@@ -49,7 +60,7 @@ não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
 > • Suspender, hibernar ou desligar o PC quando a fila terminar, com 1 minuto para cancelar.
 >
 > NAVEGADOR
-> • Com a extensão gratuita do Rusc, publicada na loja do seu navegador, os downloads vão direto para ele. Para isso, o Rusc se registra nos navegadores; dá para desligar nas configurações.
+> • Com a extensão gratuita do Rusc, publicada na loja do seu navegador, os downloads vão direto para ele. Conecte cada navegador uma vez, pelo botão da extensão; dá para desligar nas configurações.
 > • Links copiados são oferecidos na janela. Nada é baixado sem o seu clique.
 >
 > VÍDEOS E ÁUDIO (OPCIONAL)
@@ -60,8 +71,6 @@ não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
 >
 > PRIVACIDADE
 > • Sem anúncios, sem conta e sem telemetria. A lista de downloads fica só no seu PC.
->
-> Antes de desinstalar, desmarque "Captura pelo navegador" nas configurações, para o Rusc sair também do registro dos navegadores.
 >
 > Em português e inglês. Código-fonte (GPL-3.0): https://github.com/Bacurovisk/rusc-downloader
 
@@ -102,7 +111,7 @@ não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
 > • Sleep, hibernate or shut down the PC when a queue finishes, with 1 minute to cancel.
 >
 > BROWSER
-> • With the free Rusc extension, published in your browser's store, downloads go straight to Rusc. To make this work, Rusc registers itself with the browsers; you can turn it off in the settings.
+> • With the free Rusc extension, published in your browser's store, downloads go straight to Rusc. Connect each browser once, from the extension button; you can turn it off in the settings.
 > • Copied links are offered in the window. Nothing is downloaded without your click.
 >
 > VIDEO AND AUDIO (OPTIONAL)
@@ -113,8 +122,6 @@ não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
 >
 > PRIVACY
 > • No ads, no account and no telemetry. The download list stays on your PC only.
->
-> Before uninstalling, clear "Browser capture" in the settings, so that Rusc is also removed from the browsers' registry entries.
 >
 > In English and Brazilian Portuguese. Source code (GPL-3.0): https://github.com/Bacurovisk/rusc-downloader
 
@@ -131,32 +138,32 @@ não é do Rusc, a resposta é sim: ele baixa o que o usuário pedir.
 **Search terms**: `download manager`, `download accelerator`, `resume downloads`, `download scheduler`,
 `download queue`, `open source`
 
+## Opções de envio
+
+- **Publishing hold options**: **Don't publish this submission until I select Publish now**, para escolher a hora de
+  publicar depois da aprovação.
+- As justificativas e as notas estão nas duas seções abaixo.
+
 ## Permissões restritas
 
-Em **Submission options**, a loja pede uma justificativa para cada uma.
+Só uma. Em **Submission options**, a loja pede a justificativa. Se o campo da `unvirtualizedResources` ainda aparecer,
+o pacote antigo continua no envio: remova-o.
 
 **runFullTrust**:
 
-> Rusc Downloader is a classic Win32 desktop app written in Rust. It needs full trust to write downloads directly to the folder chosen by the user with several connections, to run in the notification area, to talk to its own processes over a local named pipe, and to serve the browser extension through native messaging. It never asks for administrator rights.
-
-**unvirtualizedResources**:
-
-> Used only to make four per-user registry keys visible outside the package, so that browsers can find our native messaging host. Chrome, Edge, Chromium and Firefox look for native messaging hosts only in these keys, and there is no package manifest extension for it:
->
-> HKCU\Software\Google\Chrome\NativeMessagingHosts
-> HKCU\Software\Microsoft\Edge\NativeMessagingHosts
-> HKCU\Software\Chromium\NativeMessagingHosts
-> HKCU\Software\Mozilla\NativeMessagingHosts
->
-> The manifest excludes only these keys from registry write virtualization (virtualization:ExcludedKeys). Everything else stays virtualized, and file system virtualization is not changed. The app writes a single subkey in each one, "rusc.downloader", whose value is the path of a small JSON file in the app's LocalState folder. The JSON authorizes only our own published extensions. The user can remove the entries at any time by clearing "Browser capture" in the app settings, and the store description tells them to do so before uninstalling. Without this capability, the main feature of the app, taking over browser downloads, cannot work.
+> Rusc Downloader is a classic Win32 desktop app written in Rust. It needs full trust to write downloads directly to the folder chosen by the user with several connections, to run in the notification area, and to talk to its own processes over a local named pipe. It never asks for administrator rights.
 
 ## Notas para a certificação
 
+O item 3 depende de a extensão nova já estar publicada na loja do Edge: só envie depois.
+
+> Changes since the rejected submission (policy 10.6.3): the restricted capability unvirtualizedResources was removed, together with every registry exclusion. The browser extension now talks to the app over a loopback connection (127.0.0.1) after the user pairs them through the rusc:// protocol declared in the manifest.
+>
 > No account or sign-in is needed.
 >
 > 1. Open Rusc Downloader from the Start menu. The window opens and an icon appears in the notification area. Closing the window does not stop downloads; to exit, right-click the icon and choose "Sair" / "Exit".
 > 2. Paste a direct file link (for example https://github.com/Bacurovisk/rusc-downloader/releases/download/v0.6.0/rusc-downloader-0.6.0-x64.zip) and click "Add".
-> 3. Browser capture: with the app installed and opened once, install our extension in Microsoft Edge (https://microsoftedge.microsoft.com/addons/detail/lpmcfpcfpfgjfpclnpebcanplohmamfk) and download any file larger than 1 MB. The download moves to Rusc. If Rusc does not answer, the browser continues the download.
+> 3. Browser capture: install our extension in Microsoft Edge (https://microsoftedge.microsoft.com/addons/detail/lpmcfpcfpfgjfpclnpebcanplohmamfk). Click the extension icon, then "Using Rusc from the Microsoft Store? Connect…", then "Connect". Let Edge open Rusc Downloader and answer "Yes" to its question. Then download any file larger than 1 MB: the download moves to Rusc. If Rusc is closed, the browser continues the download. The local port listens only on 127.0.0.1, opens only after a browser is paired, and every request is authenticated.
 > 4. Video downloads are optional. The third-party components (yt-dlp, FFmpeg, Deno) are downloaded from their official GitHub releases only after the user clicks "Download components", and their published SHA-256 is verified. They are command-line tools kept in the app's data folder and are not started unless the user adds a video.
 > 5. The app does not update itself: the self-updater is disabled in the Store package. "Start with Windows" uses the StartupTask declared in the manifest and is off by default.
 > 6. Plugins are Lua scripts chosen by the user from a .zip file. They run in a separate process without file or program access, only for the sites they declare, and require confirmation.

@@ -8,7 +8,8 @@ label.row { flex-direction: row; align-items: center; gap: 8px; }
 input[type=text], input[type=number], textarea, select { padding: 6px; font: inherit; }
 .buttons { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
 button { padding: 6px 12px; font: inherit; cursor: pointer; }
-button[type=submit], #open { background: var(--accent); color: #fff; border: 0; border-radius: 4px; }
+button[type=submit], .primary { background: var(--accent); color: #fff; border: 0; border-radius: 4px; }
+button:disabled { opacity: .6; cursor: default; }
 .muted { opacity: .75; }
 .small { font-size: 12px; }
 .ok { color: #2e7d32; }

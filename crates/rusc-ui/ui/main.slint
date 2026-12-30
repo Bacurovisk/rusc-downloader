@@ -384,6 +384,8 @@ export component MainWindow inherits Window {
 
     callback language-selected(int);
     callback settings-opened();
+    // Pergunta de novo ao Windows qual antivírus está ativo.
+    callback check-antivirus();
     // Cria um arquivo de idioma e abre no Bloco de Notas.
     callback new-language();
     callback search-changed(string, int);
@@ -454,12 +456,23 @@ export component MainWindow inherits Window {
     changed show-settings => {
         if (root.show-settings) {
             root.settings-opened();
+            root.check-antivirus();
         }
         root.show-rules = false;
         root.editing-rule = false;
         root.show-plugins = false;
         root.close-plugin-panel();
     }
+    // Logo após o Windows iniciar, a Central de Segurança ainda pode não saber
+    // do antivírus: repete enquanto a opção do Defender estiver à vista.
+    Timer {
+        interval: 5s;
+        running: root.show-settings && root.other-antivirus == "";
+        triggered => {
+            root.check-antivirus();
+        }
+    }
+
     // Vez na fila: 0 = primeiro, 1 = antes, 2 = depois, 3 = último.
     callback reorder(int, int);
 
@@ -1037,7 +1050,7 @@ export component MainWindow inherits Window {
 
                 if root.from-store: CheckBox {
                     height: 32px;
-                    text: T.t("Captura pelo navegador (desligue antes de desinstalar o Rusc)");
+                    text: T.t("Captura pelo navegador (conecte pelo botão da extensão)");
                     checked <=> root.browser-capture;
                     toggled => {
                         root.set-browser-capture(self.checked);

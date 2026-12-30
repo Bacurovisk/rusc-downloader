@@ -151,8 +151,10 @@ New-Item $msix -ItemType Directory | Out-Null
 function New-Msix([string]$Name, [string]$Publisher, [string]$PublisherName, [string]$DisplayName, [string]$File) {
     $folder = Join-Path $msix 'app'
     Copy-Item $stage $folder -Recurse
-    # Quem instala pela loja usa a extensão das lojas dos navegadores.
+    # Quem instala pela loja usa a extensão das lojas dos navegadores, que fala
+    # com o núcleo sem passar pelo rusc-host.
     Remove-Item (Join-Path $folder 'extension') -Recurse
+    Remove-Item (Join-Path $folder 'rusc-host.exe')
     Copy-Item (Join-Path $PSScriptRoot 'msix/Assets') $folder -Recurse
     # A loja exige que o primeiro número não seja 0 e que o último seja: a 0.6.0 vira 1.6.0.0.
     $v = [version]$version

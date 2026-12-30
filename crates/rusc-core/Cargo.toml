@@ -34,6 +34,9 @@ dirs.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 sha2.workspace = true
+httparse.workspace = true
+hmac.workspace = true
+getrandom.workspace = true
 zip.workspace = true
 minisign-verify.workspace = true
 tracing-subscriber.workspace = true
@@ -47,6 +50,7 @@ winreg = "0.56"
 windows = { version = "0.62", features = [
     "ApplicationModel",
     "ApplicationModel_Activation",
+    "Foundation",
     "Win32_System_Com",
     "Win32_System_SecurityCenter",
     "Win32_UI_Shell",

@@ -109,7 +109,7 @@ test("traduções completas", () => {
   const locales = readdirSync(new URL("../_locales", import.meta.url));
   const messages = locales.map((l) => JSON.parse(file(`_locales/${l}/messages.json`)));
 
-  const sources = ["background.js", "i18n.js", "options.js", "popup.js", "options.html", "popup.html", "manifest.json"];
+  const sources = ["background.js", "i18n.js", "options.js", "popup.js", "connect.js", "options.html", "popup.html", "connect.html", "manifest.json"];
   const used = new Set();
   for (const source of sources) {
     const keys = file(source).matchAll(/\bt\("(\w+)"|data-i18n[\w-]*="(\w+)"|__MSG_(\w+)__/g);

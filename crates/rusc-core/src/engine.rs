@@ -48,6 +48,7 @@ use crate::clipboard;
 use crate::defender;
 use crate::fileio;
 use crate::http;
+use crate::local::Pairing;
 use crate::mark;
 use crate::photos;
 use crate::plugins::{Network, Plugins};
@@ -112,6 +113,9 @@ fn local_clock() -> (u8, u16, u8) {
 
 /// Executa a ação no PC (na prática, [`crate::power::run`]).
 type Power = Arc<dyn Fn(FinishAction) -> Result<()> + Send + Sync>;
+
+/// Pergunta ao usuário se a extensão pode mandar downloads (na cópia da loja).
+type AskPairing = Arc<dyn Fn(Engine, Pairing) + Send + Sync>;
 
 /// Ação ao terminar uma fila.
 ///
@@ -193,6 +197,8 @@ struct Inner {
     /// Uma verificação por vez: o Defender já usa bastante disco e CPU.
     scanning: tokio::sync::Mutex<()>,
     finish: Mutex<FinishState>,
+    /// `None` = esta cópia não usa a conexão local.
+    ask_pairing: Mutex<Option<AskPairing>>,
     /// Regras automáticas, na ordem em que são conferidas.
     rules: Mutex<Vec<Rule>>,
     /// `None` = sem plugins (testes).
@@ -335,6 +341,7 @@ impl Engine {
                 defender: Mutex::new(None),
                 scanning: tokio::sync::Mutex::new(()),
                 finish: Mutex::new(FinishState::default()),
+                ask_pairing: Mutex::new(None),
                 rules: Mutex::new(rules),
                 plugins: Mutex::new(None),
             }),
@@ -385,6 +392,30 @@ impl Engine {
     /// Liga a ação ao terminar uma fila (antes de [`Engine::start`]).
     pub fn set_power(&self, run: impl Fn(FinishAction) -> Result<()> + Send + Sync + 'static) {
         lock(&self.inner.finish).power = Some(Arc::new(run));
+    }
+
+    /// Define como perguntar ao usuário antes de conectar um navegador.
+    pub fn set_ask_pairing(&self, ask: impl Fn(Engine, Pairing) + Send + Sync + 'static) {
+        *lock(&self.inner.ask_pairing) = Some(Arc::new(ask));
+    }
+
+    /// Pede ao usuário para conectar um navegador. Volta logo; a resposta dele
+    /// chega depois, por [`Engine::pair`].
+    pub fn ask_pairing(&self, pairing: Pairing) -> Result<()> {
+        let ask = lock(&self.inner.ask_pairing).clone();
+        match ask {
+            Some(ask) => ask(self.clone(), pairing),
+            None => bail!(t!("esta cópia do Rusc não usa a conexão local")),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn local_keys(&self) -> Result<Vec<String>> {
+        self.inner.store.local_keys()
+    }
+
+    pub(crate) fn save_local_keys(&self, keys: &[String]) -> Result<()> {
+        self.inner.store.save_local_keys(keys)
     }
 
     /// Troca a duração da contagem regressiva (para testes).

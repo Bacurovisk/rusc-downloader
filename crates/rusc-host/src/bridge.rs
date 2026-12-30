@@ -5,7 +5,7 @@
 //! Eventos do núcleo (progresso etc.) são descartados: a extensão não precisa.
 
 use rusc_i18n::t;
-use rusc_ipc::{Request, RequestEnvelope, ServerMessage, read_message, write_message};
+use rusc_ipc::{RequestEnvelope, ServerMessage, read_message, write_message};
 use serde_json::Value;
 use std::future::Future;
 use std::io;
@@ -15,21 +15,11 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 /// Tempo máximo esperando a resposta do núcleo a um pedido.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Só estes métodos podem vir do navegador. Uma página da web nunca fala
-/// com o host (só a extensão autorizada no manifesto), mas mesmo assim a
-/// extensão não precisa pausar, apagar ou encerrar nada.
-fn allowed(req: &Request) -> bool {
-    matches!(
-        req,
-        Request::Hello { .. } | Request::Add(_) | Request::ShowWindow
-    )
-}
-
 /// Converte a mensagem do navegador em pedido, ou explica por que não dá.
 fn parse(msg: Value) -> Result<RequestEnvelope, String> {
     let env: RequestEnvelope =
         serde_json::from_value(msg).map_err(|e| t!("pedido inválido: {e}", e))?;
-    if !allowed(&env.request) {
+    if !rusc_ipc::extension::allowed(&env.request) {
         return Err(t!("método não permitido para a extensão"));
     }
     Ok(env)
@@ -126,7 +116,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusc_ipc::{Event, ResponseData};
+    use rusc_ipc::{Event, Request, ResponseData};
     use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 
     /// Núcleo de mentira: manda um evento antes de cada resposta.

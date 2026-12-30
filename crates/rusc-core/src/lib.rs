@@ -16,6 +16,7 @@
 //! * [`plugins`]: extensões em Lua, rodadas em outro processo (`rusc-plugin`).
 //! * [`rules`]: regras automáticas (tipo e site do arquivo decidem a subpasta e a fila).
 //! * [`window`]: abre ou traz para a frente a janela (`rusc-ui`).
+//! * [`local`]: conexão local da extensão, usada na cópia da Microsoft Store.
 //! * [`icon`]: ícone da bandeja desenhado em código.
 
 pub mod antivirus;
@@ -28,6 +29,7 @@ pub mod facebook;
 pub mod fileio;
 pub mod http;
 pub mod icon;
+pub mod local;
 pub mod mark;
 pub mod photos;
 pub mod plugins;

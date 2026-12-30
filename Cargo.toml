@@ -31,6 +31,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Conferir e extrair os componentes de vídeo (yt-dlp, ffmpeg, Deno).
 sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Conexão local da extensão (cópia da Microsoft Store).
+httparse = "1"
+hmac = "0.13"
+getrandom = "0.4"
 # Conferir a assinatura das versões novas do próprio Rusc.
 minisign-verify = "0.3.2"
 tracing = "0.1"

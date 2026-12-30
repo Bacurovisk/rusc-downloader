@@ -36,6 +36,7 @@ function showStatus(r) {
   el.textContent = r?.ok
     ? t("connected", r.version ?? "").trim()
     : t("unavailable", r?.error ?? t("noAnswer"));
+  $("connect-row").hidden = !!r?.ok;
 }
 
 showStatus(await chrome.runtime.sendMessage({ type: "status" }));

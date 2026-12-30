@@ -6,7 +6,8 @@
 //    (downloads.onDeterminingFilename). Nesse momento já sabemos URL final,
 //    nome, tamanho e tipo, e o arquivo ainda não foi gravado.
 // 2. Se as regras mandam capturar, o pedido vai para o Rusc via native
-//    messaging (host "rusc.downloader" -> named pipe do núcleo).
+//    messaging (host "rusc.downloader" -> named pipe do núcleo). O Rusc da
+//    Microsoft Store não tem esse host: com ele vale a conexão local.
 // 3. Rusc aceitou: o download do navegador é cancelado e some da lista.
 //    Rusc não respondeu (ou recusou): o navegador segue normalmente.
 //
@@ -15,6 +16,7 @@
 // depois que o Rusc aceita, então a falha continua sem prejuízo.
 
 import { t } from "./i18n.js";
+import { callLocal, savedKey } from "./local.js";
 import { DEFAULTS, baseName, cookieHeader, isVideoPage, knownSize, shouldCapture } from "./rules.js";
 
 const HOST = "rusc.downloader";
@@ -40,7 +42,13 @@ let nextId = Date.now() % 1_000_000_000;
 function callRusc(method, params) {
   const msg = { id: ++nextId, method };
   if (params !== undefined) msg.params = params;
-  const call = chrome.runtime.sendNativeMessage(HOST, msg).then((resp) => {
+  const call = chrome.runtime.sendNativeMessage(HOST, msg).catch(async (e) => {
+    const key = await savedKey();
+    if (!key) throw e;
+    return callLocal(key, msg).catch(() => {
+      throw new Error(t("localUnavailable"));
+    });
+  }).then((resp) => {
     if (!resp) throw new Error(t("emptyAnswer"));
     if (resp.error) throw new Error(resp.error);
     return resp.data;

@@ -87,7 +87,7 @@ No Windows o canal é `\\.\pipe\rusc-downloader` (só clientes locais).
 Métodos: `hello`, `add` (com `queue_id` opcional), `list`, `pause`, `resume`, `remove`,
 `refresh_url`, `get_settings`, `set_settings`, `list_queues`, `add_queue`, `update_queue`,
 `remove_queue`, `start_queue_now`, `list_rules`, `set_rules`, `list_plugins`, `inspect_plugin`, `install_plugin`, `enable_plugin`, `set_plugin_settings`, `remove_plugin`, `get_finish`, `cancel_finish`, `move_to_queue`, `reorder`, `scan`, `get_antivirus`, `get_tools`, `install_tools`,
-`update_tools`, `get_app_update`, `check_app_update`, `install_app_update`, `show_window`, `shutdown`.
+`update_tools`, `get_app_update`, `check_app_update`, `install_app_update`, `show_window`, `pair_browser`, `shutdown`.
 Eventos de fila: `queue_changed` (criada, alterada, abriu ou fechou pelo horário) e `queue_removed`.
 `set_rules` troca a lista inteira de regras, na ordem em que são conferidas; `rules_changed` avisa da mudança.
 `kind`: `any`, `archive`, `program`, `disk_image`, `video`, `audio`, `document`, `image` ou `other` (com
@@ -109,11 +109,33 @@ download (`state`: `scanning`, `clean`, `threat`, `removed` ou `failed`). A veri
 `defender_scan` em `get_settings`/`set_settings`. `get_antivirus` diz se outro antivírus está no
 lugar do Defender (`replacing_defender`).
 `clipboard_offer` (`url`, `file_name`, `video`) pede à janela para oferecer um link copiado; a opção é
-`clipboard_monitor` em `get_settings`/`set_settings`. `browser_capture` liga o registro nos navegadores e só vale na
-cópia da Microsoft Store; na outra, quem registra é o instalador. O idioma é `language` (vazio = o do Windows).
+`clipboard_monitor` em `get_settings`/`set_settings`. `browser_capture` liga a [conexão local](#conexão-local-da-extensão)
+e só vale na cópia da Microsoft Store. `pair_browser` (`key`, `browser`) pergunta ao usuário se aquela extensão pode se conectar. O idioma é `language` (vazio = o do Windows).
 Horários em minutos desde a meia-noite; `days` usa um bit por dia (bit 0 = segunda ... bit 6 = domingo). Os tipos completos estão em
 [`crates/rusc-ipc/src/protocol.rs`](../crates/rusc-ipc/src/protocol.rs).
-Pelo `rusc-host` (ou seja, vindo do navegador) só passam `hello`, `add` e `show_window`.
+Vindo do navegador (pelo `rusc-host` ou pela conexão local) só passam `hello`, `add` e `show_window`.
+
+### Conexão local da extensão
+
+O pacote da Microsoft Store não consegue se registrar nos navegadores para o native messaging: o que ele grava no
+registro só ele enxerga, e a permissão que mudaria isso (`unvirtualizedResources`) foi negada. Nele, a extensão fala
+direto com o núcleo por HTTP em `127.0.0.1` ([`local.rs`](../crates/rusc-core/src/local.rs) e
+[`local.js`](../extension/local.js)). As outras cópias não abrem porta.
+
+1. **Conectar**: a extensão sorteia uma chave de 128 bits e abre `rusc://pair?key=...&browser=...`. O link é declarado
+   no pacote; o Windows o entrega ao Rusc, que pergunta ao usuário. A chave não passa pela porta, e a porta (a
+   primeira livre de 47600 a 47603) só abre com algum navegador conectado e a captura ligada.
+2. **`POST /hello`** `{key_id, nonce}` → `{nonce, proof}`: o Rusc prova que tem a chave e dá um número de uso único,
+   que vale 30 segundos. A extensão só manda o pedido a quem provar.
+3. **`POST /call`** `{key_id, nonce, payload, mac}`: `payload` é o mesmo JSON do protocolo acima, em texto, e a
+   resposta também é a mesma.
+
+`proof` e `mac` são HMAC-SHA256 de cada parte precedida do tamanho (u32 big-endian): `"server"`, número da extensão,
+número do Rusc e porta; `"client"`, número do Rusc, `payload` e porta. `key_id` são os 8 primeiros bytes do HMAC de
+`"id"`. O Rusc recusa também `Host` diferente de `127.0.0.1:<porta>`, `Origin` que não seja da extensão, outros
+métodos e corpos acima de 1 MiB.
+
+A extensão sempre tenta antes o native messaging, então a mesma versão serve às duas cópias do Rusc.
 
 ### Traduções
 
@@ -189,12 +211,11 @@ PowerShell **como administrador**:
 Add-AppxPackage -AllowUnsigned .\dist\msix\rusc-downloader-0.6.0-teste.msix
 ```
 
-Abra-o pelo menu Iniciar. Para remover, desmarque **Captura pelo navegador** nas configurações dele, desinstale como
-qualquer aplicativo e rode o `rusc-host.exe --install` da cópia que você usa: o registro dos navegadores é um só.
+Abra-o pelo menu Iniciar. Se a outra cópia do Rusc estiver instalada, rode antes o `rusc-host.exe --uninstall` dela:
+com o registro presente, a extensão usa o native messaging e abre a cópia errada. Depois
+[conecte o navegador](extensao.md#conectar-ao-rusc-da-microsoft-store).
 
-Dentro do pacote, o que um programa grava no registro fica escondido dos outros. A captura só funciona porque o
-[`AppxManifest.xml`](../installer/msix/AppxManifest.xml) libera as quatro chaves em que os navegadores procuram o
-`rusc-host.exe` (permissão `unvirtualizedResources`, que a Microsoft aprova caso a caso).
+Para voltar, desinstale o pacote como qualquer aplicativo e rode o `rusc-host.exe --install` da cópia que você usa.
 
 ## Testar a extensão
 
@@ -231,7 +252,7 @@ Dentro do pacote, o que um programa grava no registro fica escondido dos outros.
      download continua no navegador e o ícone mostra `!`. Depois rode `--install` de novo.
 
 Depuração: em `chrome://extensions` (ou `edge://extensions`), clique em **service worker** na
-extensão para ver o console. Testes das regras: `node --test extension/test/rules.test.mjs`.
+extensão para ver o console. Testes: `node --test extension/test/rules.test.mjs extension/test/local.test.mjs`.
 
 ### Testar no Firefox
 

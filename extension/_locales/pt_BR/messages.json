@@ -124,5 +124,29 @@
   },
   "videoPage": {
     "message": "Rusc Downloader: a extensão não envia páginas de vídeo"
+  },
+  "connectLink": {
+    "message": "Usa o Rusc da Microsoft Store? Conectar…"
+  },
+  "connectTitle": {
+    "message": "Conectar ao Rusc"
+  },
+  "connectHelp": {
+    "message": "Só para o Rusc instalado pela Microsoft Store. Clique em Conectar, deixe o navegador abrir o Rusc e responda Sim na pergunta dele. É uma vez só por navegador. Se o Rusc estiver fechado, este botão também o abre."
+  },
+  "connectButton": {
+    "message": "Conectar"
+  },
+  "connectWaiting": {
+    "message": "Esperando a sua resposta no Rusc…"
+  },
+  "connectFailed": {
+    "message": "Não conectou. Confira se o Rusc da Microsoft Store está instalado e tente de novo."
+  },
+  "connectOther": {
+    "message": "Com o Rusc baixado do GitHub não é preciso conectar: basta instalá-lo."
+  },
+  "localUnavailable": {
+    "message": "fechado ou não conectado a este navegador"
   }
 }

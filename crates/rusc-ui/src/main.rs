@@ -169,6 +169,12 @@ fn main() -> anyhow::Result<()> {
         });
     }
     {
+        let tx = cmd_tx.clone();
+        window.on_check_antivirus(move || {
+            let _ = tx.send(Request::GetAntivirus);
+        });
+    }
+    {
         let weak = window.as_weak();
         window.on_new_language(move || {
             let opened = rusc_i18n::create_template()
@@ -917,7 +923,10 @@ fn handle_message(weak: &Weak<MainWindow>, msg: ServerMessage) {
         }
         ServerMessage::Response { data: Some(d), .. } => {
             // Uma ação deu certo: tira do rodapé o erro (ou o "Verificando...") anterior.
-            apply(weak, UiUpdate::Status(STATUS_OK.into()));
+            // A pergunta do antivírus se repete sozinha, não é uma ação.
+            if !matches!(d, ResponseData::Antivirus { .. }) {
+                apply(weak, UiUpdate::Status(STATUS_OK.into()));
+            }
             match d {
                 ResponseData::Downloads(list) => apply(weak, UiUpdate::Replace(list)),
                 ResponseData::Download(info) => apply(weak, UiUpdate::Upsert(info)),

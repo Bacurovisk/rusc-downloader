@@ -77,11 +77,11 @@ Vale para as três lojas. A descrição curta vem do pacote (`extension/_locales
 
 - `nativeMessaging`
 
-  > Entregar o download ao programa Rusc Downloader instalado no mesmo computador. É a única forma de comunicação da extensão e a sua finalidade.
+  > Entregar o download ao programa Rusc Downloader instalado no mesmo computador, que é a finalidade da extensão.
 
 - `storage`
 
-  > Guardar as regras de captura escolhidas pelo usuário (tamanho mínimo, tipos de arquivo, sites ignorados, tecla de pular).
+  > Guardar as regras de captura escolhidas pelo usuário (tamanho mínimo, tipos de arquivo, sites ignorados, tecla de pular) e, para quem usa o Rusc da Microsoft Store, a chave que liga a extensão a ele.
 
 - `cookies`
 
@@ -89,7 +89,7 @@ Vale para as três lojas. A descrição curta vem do pacote (`extension/_locales
 
 - **Permissões de host** (`<all_urls>`)
 
-  > Um download pode vir de qualquer site, e a leitura dos cookies do link exige acesso ao site dele. O script de conteúdo só verifica se a tecla de pular (Alt, Shift ou Ctrl) está apertada no clique; não lê nem altera a página.
+  > Um download pode vir de qualquer site, e a leitura dos cookies do link exige acesso ao site dele. O script de conteúdo só verifica se a tecla de pular (Alt, Shift ou Ctrl) está apertada no clique; não lê nem altera a página. O acesso também cobre 127.0.0.1, por onde a extensão entrega o download ao Rusc da Microsoft Store, no mesmo computador.
 
 **Código remoto**: Não, não estou usando código remoto.
 
@@ -107,6 +107,10 @@ para fins alheios à finalidade única e não usá-los para avaliar crédito.
 ## Instruções de teste (para o revisor)
 
 > The extension needs the free Windows program Rusc Downloader. 1) Install it from https://github.com/Bacurovisk/rusc-downloader/releases (no administrator rights needed). 2) Click the extension icon: it shows "Connected to Rusc" ("Conectado ao Rusc" in Portuguese). 3) Download any file larger than 1 MB: it is cancelled in the browser and continues in the Rusc window. Without the program, downloads stay in the browser.
+
+## Notas da próxima versão (para o revisor)
+
+> New: support for the Microsoft Store edition of Rusc Downloader, which cannot register a native messaging host. After the user clicks "Connect" and accepts the question shown by the program, the extension talks to it over http://127.0.0.1 (ports 47600 to 47603), only on the same computer. Both sides authenticate every exchange with HMAC-SHA256 and a key generated locally. Native messaging is still tried first and works as before. No new permissions, no remote code. All code is plain, unminified JavaScript.
 
 ## Notas da versão 0.6.0 (para o revisor)
 

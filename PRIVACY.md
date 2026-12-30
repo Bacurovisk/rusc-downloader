@@ -1,7 +1,7 @@
 # Política de privacidade
 
 Vale para o programa Rusc Downloader e para a extensão dele no Chrome, Edge, Brave e Firefox.
-Última atualização: 29 de dezembro de 2026. *English summary below.*
+Última atualização: 30 de dezembro de 2026. *English summary below.*
 
 **O Rusc não envia seus dados aos autores do projeto nem a terceiros**, a não ser que você ligue um plugin que
 faça isso (veja abaixo). Não há conta, telemetria, anúncios nem
@@ -17,6 +17,9 @@ instalado no mesmo computador:
 - os cookies que o navegador enviaria a esse link, inclusive os de login: sem eles, arquivos que exigem entrar
   no site não baixam;
 - a identificação do navegador (`User-Agent`).
+
+Essa entrega não sai do computador. Com o Rusc da Microsoft Store ela usa uma conexão interna (`127.0.0.1`), assinada
+com uma chave criada quando você conecta o navegador e guardada só na extensão e no Rusc.
 
 Ela também observa se a tecla de pular (Alt, Shift ou Ctrl) está apertada, para deixar o download com o
 navegador. Nenhuma outra tecla é registrada, e o conteúdo das páginas não é lido. Downloads de janelas anônimas

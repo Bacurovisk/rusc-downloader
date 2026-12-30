@@ -119,7 +119,8 @@ Com ela, os downloads do navegador vão direto para o Rusc. Instale o programa p
 
 Clique no ícone da extensão: deve aparecer **Conectado ao Rusc**. Você escolhe o tamanho mínimo, os tipos de arquivo
 e os sites que ela captura. Para deixar um download com o navegador, segure **Alt** ao clicar no link (**Ctrl** no
-Firefox). Se o Rusc não responder, o navegador baixa normalmente. [Todos os detalhes da extensão](docs/extensao.md).
+Firefox). Se o Rusc não responder, o navegador baixa normalmente. O Rusc da Microsoft Store precisa ser
+[conectado uma vez](docs/extensao.md#conectar-ao-rusc-da-microsoft-store) a cada navegador. [Todos os detalhes da extensão](docs/extensao.md).
 
 ## Recursos
 
@@ -265,7 +266,7 @@ pasta.
 - **Arquivos marcados.** O que você baixa recebe o Mark-of-the-Web pela API oficial do Windows, para o SmartScreen e o
   Office saberem que veio da internet. [Como funciona](docs/guia.md#segurança-dos-arquivos-baixados).
 - **Verificação com o Microsoft Defender**, se você ligar: automática ao concluir ou avulsa pelo botão direito, com o
-  resultado na lista.
+  resultado na lista. Se outro antivírus estiver ativo, o Rusc mostra o nome dele no lugar da opção.
 - **Atualização conferida.** O Rusc só instala uma versão nova com a assinatura do projeto, e só depois do seu clique.
 - **Falha de segurança?** Não abra uma issue: siga a [política de segurança](SECURITY.md).
 

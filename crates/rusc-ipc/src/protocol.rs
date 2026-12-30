@@ -573,8 +573,8 @@ pub struct Settings {
     /// Procurar versões novas do próprio Rusc ao abrir e uma vez por dia.
     #[serde(default = "yes")]
     pub update_check: bool,
-    /// Registrar a captura nos navegadores. Só vale na cópia da Microsoft
-    /// Store; nas outras, quem cuida disso é o instalador.
+    /// Atender a extensão pela conexão local. Só vale na cópia da Microsoft
+    /// Store; nas outras, a extensão usa o `rusc-host`.
     #[serde(default = "yes")]
     pub browser_capture: bool,
     /// Código do idioma dos textos ("en"). Vazio = o do Windows.
@@ -727,6 +727,12 @@ pub enum Request {
     InstallAppUpdate,
     /// Mostra a janela (abre `rusc-ui` se nenhuma estiver conectada).
     ShowWindow,
+    /// Pergunta ao usuário se a extensão com esta chave pode mandar downloads
+    /// (só na cópia da Microsoft Store). `browser` é o nome a mostrar.
+    PairBrowser {
+        key: String,
+        browser: String,
+    },
     /// Encerra o núcleo (salvando o progresso).
     Shutdown,
 }

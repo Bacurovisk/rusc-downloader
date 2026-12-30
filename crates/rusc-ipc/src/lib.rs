@@ -12,6 +12,7 @@
 //! Em outros sistemas (só para desenvolvimento) usamos um socket Unix.
 
 pub mod app;
+pub mod extension;
 pub mod frame;
 pub mod plugin;
 pub mod protocol;

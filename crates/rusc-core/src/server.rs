@@ -144,7 +144,7 @@ where
     debug!("conexão encerrada");
 }
 
-async fn dispatch(
+pub(crate) async fn dispatch(
     engine: &Engine,
     id: u64,
     req: Request,
@@ -221,6 +221,10 @@ async fn dispatch(
             Request::InstallAppUpdate => ResponseData::AppUpdate(engine.install_app_update()?),
             Request::ShowWindow => {
                 crate::window::open(engine);
+                ResponseData::Ok
+            }
+            Request::PairBrowser { key, browser } => {
+                engine.ask_pairing(crate::local::Pairing::new(&key, &browser)?)?;
                 ResponseData::Ok
             }
             Request::Shutdown => {

@@ -268,7 +268,10 @@ direito num download concluído e escolha **Verificar com o Defender**. O result
   Central de Segurança do Windows quem está ativo e, se não for o Defender, mostra o nome do
   antivírus nas configurações no lugar da opção e não tenta verificar. Os arquivos continuam recebendo o
   Mark-of-the-Web e passando pela proteção do seu antivírus. Se o Defender voltar, a opção reaparece
-  quando a janela for reaberta, como você a deixou.
+  quando as configurações forem reabertas, como você a deixou.
+- Logo depois de ligar o PC, o Windows pode levar um tempo para informar o antivírus. Nesse intervalo a
+  opção do Defender pode aparecer; com as configurações abertas, ela dá lugar ao nome do antivírus
+  sozinha, em poucos segundos depois que o Windows o reconhecer.
 - Verificações que falharam somem da lista na próxima abertura do Rusc.
 - Com a proteção em tempo real ligada, o Windows já examina os arquivos sozinho; esta opção serve
   para ver o resultado na lista e para quem a mantém desligada.
@@ -346,10 +349,12 @@ Ainda não publicada. É o mesmo Rusc, num pacote (MSIX) para o Windows 11, com 
 
 - **Atualizações** vêm pela loja. A janela não procura versões novas do Rusc; os componentes de vídeo continuam
   sendo atualizados por ela. O número da versão na loja tem 1 a mais no começo: a 0.6.0 aparece lá como 1.6.0.
-- **Captura pelo navegador**: não há instalador, então o próprio Rusc se registra nos navegadores ao abrir. Abra-o uma
-  vez depois de instalar.
-- **Antes de desinstalar**, desmarque **Captura pelo navegador** nas configurações: o Windows não remove esse
-  registro sozinho. Se esquecer, nada quebra, os navegadores só deixam de encontrar o Rusc e baixam normalmente.
+- **Captura pelo navegador**: precisa ser conectada, uma vez em cada navegador. Clique no ícone da extensão, em
+  **Conectar…**, deixe o navegador abrir o Rusc e responda **Sim**
+  ([passo a passo](extensao.md#conectar-ao-rusc-da-microsoft-store)).
+- **O Rusc precisa estar aberto** para capturar, nem que seja só na bandeja: a extensão não consegue abri-lo sozinha
+  a cada download. Por isso ele oferece iniciar com o Windows. Com ele fechado, o navegador baixa normalmente.
+- Para desligar a captura, desmarque **Captura pelo navegador** nas configurações.
 - **Iniciar com o Windows** aparece em **Configurações do Windows → Aplicativos → Inicialização**. Se você desligar
   por lá, só dá para religar por lá.
 - **Pasta de dados**: `%LOCALAPPDATA%\Packages\<nome do pacote>\LocalState`, no lugar de

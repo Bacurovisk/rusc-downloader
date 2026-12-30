@@ -41,7 +41,7 @@ O CI recusa código fora do formato, com avisos ou com testes falhando. Rode o m
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-node --test extension/test/rules.test.mjs   # se mexeu na extensão
+node --test extension/test/rules.test.mjs extension/test/local.test.mjs   # se mexeu na extensão
 ```
 
 **Não rode o `installer\test.ps1` no PC em que você usa o Rusc**: ele termina desinstalando o programa.

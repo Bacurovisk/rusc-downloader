@@ -29,6 +29,9 @@ mod quit;
 mod tray;
 
 use anyhow::{Context, Result};
+#[cfg(windows)]
+use rusc_core::local;
+use rusc_core::local::Pairing;
 use rusc_core::plugins::{self, Network};
 use rusc_core::tools::Tools;
 use rusc_core::update::Updater;
@@ -74,7 +77,13 @@ fn main() -> ExitCode {
     if arg.as_deref() == Some("--quit") {
         return quit::run();
     }
+    // Só a cópia da loja recebe links `rusc://`.
+    #[cfg(windows)]
+    let pairing = app::is_packaged().then(package::pairing).flatten();
+    #[cfg(not(windows))]
+    let pairing = None;
     let open_window = match arg.as_deref() {
+        _ if pairing.is_some() => false,
         Some("--open") => true,
         // O menu Iniciar abre a cópia da loja sem argumentos.
         #[cfg(windows)]
@@ -91,7 +100,7 @@ fn main() -> ExitCode {
     init_log(&dir);
     // O do Windows, até ler as configurações.
     rusc_i18n::set_language("");
-    match run(&dir, open_window) {
+    match run(&dir, open_window, pairing) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             error!("{e:#}");
@@ -100,7 +109,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(dir: &Path, open_window: bool) -> Result<()> {
+fn run(dir: &Path, open_window: bool, pairing: Option<Pairing>) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -111,8 +120,15 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     let listener = match Listener::bind() {
         Ok(l) => l,
         Err(e) => {
-            if rt.block_on(ask_running_core_to_show_window()).is_ok() {
-                info!("o núcleo já está em execução; janela dele solicitada");
+            let request = match &pairing {
+                Some(p) => Request::PairBrowser {
+                    key: p.key().to_owned(),
+                    browser: p.browser().to_lowercase(),
+                },
+                None => Request::ShowWindow,
+            };
+            if rt.block_on(ask_running_core(request)).is_ok() {
+                info!("o núcleo já está em execução; pedido passado a ele");
                 return Ok(());
             }
             return Err(e).context("não foi possível abrir o canal IPC");
@@ -135,13 +151,15 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
         // O resto do núcleo funciona sem isso.
         tracing::warn!("área de transferência não monitorada: {e:#}");
     }
-    #[cfg(windows)]
-    if app::is_packaged() {
-        rt.spawn(package::keep_capture(engine.clone()));
-    }
     info!("núcleo pronto (dados em {})", dir.display());
 
     let shutdown = CancellationToken::new();
+    // Nas outras cópias a extensão chega pelo `rusc-host`: nenhuma porta abre.
+    #[cfg(windows)]
+    if app::is_packaged() {
+        engine.set_ask_pairing(package::ask_pairing);
+        rt.spawn(local::run(engine.clone(), shutdown.clone()));
+    }
     {
         let shutdown = shutdown.clone();
         rt.spawn(async move {
@@ -155,6 +173,9 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     if open_window {
         rusc_core::window::open(&engine);
     }
+    if let Some(pairing) = pairing {
+        engine.ask_pairing(pairing)?;
+    }
 
     wait_for_shutdown(&rt, &engine, &shutdown);
 
@@ -166,16 +187,14 @@ fn run(dir: &Path, open_window: bool) -> Result<()> {
     Ok(())
 }
 
-/// Segunda instância: pede ao núcleo que já roda para mostrar a janela.
-async fn ask_running_core_to_show_window() -> Result<()> {
+/// Segunda instância: passa o pedido (mostrar a janela ou conectar um
+/// navegador) ao núcleo que já roda.
+async fn ask_running_core(request: Request) -> Result<()> {
     #[cfg(windows)]
     tray::allow_foreground();
     let stream = transport::connect().await?;
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let env = RequestEnvelope {
-        id: 1,
-        request: Request::ShowWindow,
-    };
+    let env = RequestEnvelope { id: 1, request };
     write_message(&mut writer, &env).await?;
     // Espera a resposta (eventos podem chegar antes dela).
     while let Some(msg) = read_message::<_, ServerMessage>(&mut reader).await? {

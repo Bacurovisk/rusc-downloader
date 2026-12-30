@@ -5,8 +5,8 @@ Para Chrome, Edge, Brave e Firefox. No Firefox alguns detalhes são diferentes: 
 
 ## Instalar a extensão
 
-O instalador do Rusc já registra o `rusc-host.exe` nos navegadores (a [versão da Microsoft
-Store](guia.md#versão-da-microsoft-store) faz isso ao abrir). Falta a extensão, uma vez só:
+O instalador do Rusc já registra o `rusc-host.exe` nos navegadores. Falta a extensão, uma vez só (na versão da
+Microsoft Store, depois dela é preciso também [conectar](#conectar-ao-rusc-da-microsoft-store)):
 
 - **Chrome e Brave**: abra a página do Rusc na [Chrome Web Store](https://chromewebstore.google.com/detail/rusc-downloader/nolnkpgjmjgjnlchkjglelpeffgcedak)
   e clique em **Usar no Chrome** (no Brave, o botão equivalente).
@@ -19,6 +19,24 @@ Depois clique no ícone da extensão: deve aparecer **Conectado ao Rusc**. Se ap
 atualize o Rusc: a extensão das lojas precisa da 0.3.0 ou mais nova (no Edge, da 0.3.1).
 
 Se você já usava a extensão carregada pela pasta, remova-a antes: as duas juntas capturariam o mesmo download.
+
+## Conectar ao Rusc da Microsoft Store
+
+Só para o Rusc instalado pela [Microsoft Store](guia.md#versão-da-microsoft-store), que não tem o registro nos
+navegadores. Precisa da extensão mais nova que a 0.6.0. Uma vez em cada navegador:
+
+1. Clique no ícone da extensão e em **Usa o Rusc da Microsoft Store? Conectar…**.
+2. Na página que abrir, clique em **Conectar** e deixe o navegador abrir o Rusc.
+3. O Rusc pergunta se pode conectar: responda **Sim**. Aceite só se foi você que clicou em **Conectar**.
+4. Se ele perguntar sobre iniciar com o Windows, **Sim** é o recomendado: com o Rusc fechado, a captura não funciona e
+   os downloads ficam com o navegador.
+
+A página mostra **Conectado ao Rusc**. Se um dia o Rusc estiver fechado, o mesmo botão o abre.
+
+A extensão passa a falar com o Rusc por uma conexão que não sai do computador (`127.0.0.1`, portas 47600 a 47603), que
+só abre depois do seu **Sim**. Sites não conseguem usá-la: cada pedido é assinado com uma chave que só a sua
+extensão e o seu Rusc conhecem, e o Rusc também prova quem é antes de receber qualquer link ou cookie.
+O Rusc instalado pelo GitHub não usa essa conexão e não abre porta nenhuma.
 
 ## Como funciona no Chrome, no Edge e no Brave
 
@@ -35,7 +53,8 @@ O caminho de um download:
    e o tipo, e nada foi gravado ainda.
 2. Se as regras mandam capturar, a extensão envia URL, nome, página de origem (`Referer`),
    cookies do site e o `User-Agent` do navegador ao `rusc-host.exe`, que repassa ao núcleo
-   pelo named pipe (iniciando o `rusc-core.exe` se ele estiver fechado).
+   pelo named pipe (iniciando o `rusc-core.exe` se ele estiver fechado). Sem o `rusc-host.exe`, usa a
+   [conexão local](#conectar-ao-rusc-da-microsoft-store), se este navegador já foi conectado.
 3. Se o Rusc aceitou, o download do navegador é cancelado e some da lista; o ícone da extensão
    mostra ✓. Se o Rusc não respondeu em 12 s (ou recusou), **o navegador continua o download
    normalmente** e o ícone mostra `!`.

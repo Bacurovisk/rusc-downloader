@@ -34,8 +34,8 @@ jobs:
       - name: Testes
         run: cargo test --workspace --locked
 
-      - name: Testes da extensão (regras de captura)
-        run: node --test extension/test/rules.test.mjs
+      - name: Testes da extensão
+        run: node --test extension/test/rules.test.mjs extension/test/local.test.mjs
 
       # Os mesmos passos do lançamento (release.yml), para o instalador ser
       # testado a cada mudança e poder ser baixado da página da execução.

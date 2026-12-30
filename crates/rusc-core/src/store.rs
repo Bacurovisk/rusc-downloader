@@ -861,6 +861,34 @@ impl Store {
         Ok(())
     }
 
+    /// Chaves das extensões que o usuário deixou mandar downloads pela conexão
+    /// local, da mais antiga para a mais nova.
+    pub fn local_keys(&self) -> Result<Vec<String>> {
+        let saved: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'local_keys'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(saved
+            .iter()
+            .flat_map(|s| s.split(','))
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    pub fn save_local_keys(&self, keys: &[String]) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings (key, value) VALUES ('local_keys', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [keys.join(",")],
+        )?;
+        Ok(())
+    }
+
     /// Configurações salvas, completando com `defaults` o que faltar.
     pub fn load_settings(&self, defaults: Settings) -> Result<Settings> {
         let c = self.conn();
