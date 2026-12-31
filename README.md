@@ -25,7 +25,7 @@ Arquivos, vídeos e fotos das redes sociais numa lista só, com filas, horários
 </h3>
 
 <p align="center">
-<a href="https://get.microsoft.com/installer/download/9n62127cbkcx?referrer=appbadge"><img src="https://get.microsoft.com/images/pt-br%20light.svg" width="200" alt="Baixar na Microsoft Store, para o Windows 11"></a>
+<a href="https://apps.microsoft.com/detail/9n62127cbkcx?referrer=appbadge&mode=full"><img src="https://get.microsoft.com/images/pt-br%20light.svg" width="200" alt="Rusc Downloader na Microsoft Store, para o Windows 11"></a>
 </p>
 
 <p align="center">
@@ -77,6 +77,7 @@ instalar nada antes.
 | Forma | Como |
 |---|---|
 | Microsoft Store | [Rusc Downloader na loja](https://apps.microsoft.com/detail/9N62127CBKCX), para o Windows 11. Atualiza pela loja e tem [algumas diferenças](docs/guia.md#versão-da-microsoft-store) |
+| Microsoft Store, sem abrir a loja | [Baixar o instalador](https://get.microsoft.com/installer/download/9n62127cbkcx?referrer=appbadge) da Microsoft, que instala a mesma versão da linha de cima. Para não passar pela Microsoft, use o `setup-x64.exe` acima |
 | Scoop | `scoop install https://github.com/Bacurovisk/rusc-downloader/releases/latest/download/rusc-downloader.json` |
 | Portátil | Extraia `rusc-downloader-<versão>-x64.zip` numa pasta e abra `rusc-core.exe --open` |
 | winget | `winget install Bacurovisk.RuscDownloader`, depois que a Microsoft aceitar o pacote (em análise) |
