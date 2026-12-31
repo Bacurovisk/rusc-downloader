@@ -345,7 +345,7 @@ recarregue-a depois de atualizar o Rusc (veja [Carregar pela pasta](extensao.md#
 
 ## Versão da Microsoft Store
 
-Ainda não publicada. É o mesmo Rusc, num pacote (MSIX) para o Windows 11, com estas diferenças:
+Está na [Microsoft Store](https://apps.microsoft.com/detail/9N62127CBKCX). É o mesmo Rusc, num pacote (MSIX) para o Windows 11, com estas diferenças:
 
 - **Atualizações** vêm pela loja. A janela não procura versões novas do Rusc; os componentes de vídeo continuam
   sendo atualizados por ela. O número da versão na loja tem 1 a mais no começo: a 0.6.0 aparece lá como 1.6.0.

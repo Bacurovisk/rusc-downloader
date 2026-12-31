@@ -22,7 +22,7 @@ Se você já usava a extensão carregada pela pasta, remova-a antes: as duas jun
 
 ## Conectar ao Rusc da Microsoft Store
 
-Só para o Rusc instalado pela [Microsoft Store](guia.md#versão-da-microsoft-store), que não tem o registro nos
+Só para o Rusc instalado pela [Microsoft Store](https://apps.microsoft.com/detail/9N62127CBKCX), que não tem o registro nos
 navegadores. Precisa da extensão 0.7.0 ou mais nova. Uma vez em cada navegador:
 
 1. Clique no ícone da extensão e em **Usa o Rusc da Microsoft Store? Conectar…**.

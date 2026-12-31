@@ -25,6 +25,10 @@ Arquivos, vídeos e fotos das redes sociais numa lista só, com filas, horários
 </h3>
 
 <p align="center">
+<a href="https://get.microsoft.com/installer/download/9n62127cbkcx?referrer=appbadge"><img src="https://get.microsoft.com/images/pt-br%20light.svg" width="200" alt="Baixar na Microsoft Store, para o Windows 11"></a>
+</p>
+
+<p align="center">
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="docs/imagens/janela-clara.png">
 <img src="docs/imagens/janela-escura.png" width="820" alt="Janela do Rusc: downloads em andamento com progresso, velocidade e tempo restante, um esperando a vez na fila e outros já concluídos">
@@ -66,11 +70,13 @@ instalar nada antes.
 > Os executáveis ainda **não têm assinatura digital**, então o SmartScreen pode mostrar "O Windows protegeu o
 > computador" na primeira vez. Clique em **Mais informações** e em **Executar assim mesmo**. Se quiser, antes
 > [confira o arquivo](#conferir-o-arquivo).
+> No Windows 11, a versão da [Microsoft Store](https://apps.microsoft.com/detail/9N62127CBKCX) é assinada pela loja e não mostra esse aviso.
 
 **Outras formas de instalar**
 
 | Forma | Como |
 |---|---|
+| Microsoft Store | [Rusc Downloader na loja](https://apps.microsoft.com/detail/9N62127CBKCX), para o Windows 11. Atualiza pela loja e tem [algumas diferenças](docs/guia.md#versão-da-microsoft-store) |
 | Scoop | `scoop install https://github.com/Bacurovisk/rusc-downloader/releases/latest/download/rusc-downloader.json` |
 | Portátil | Extraia `rusc-downloader-<versão>-x64.zip` numa pasta e abra `rusc-core.exe --open` |
 | winget | `winget install Bacurovisk.RuscDownloader`, depois que a Microsoft aceitar o pacote (em análise) |
@@ -229,7 +235,8 @@ O que nenhum programa resolve: o limite do próprio servidor e o da sua internet
 <summary><b>A extensão mostra "Rusc indisponível"</b></summary>
 
 Atualize o Rusc: a extensão das lojas precisa da versão 0.3.0 ou mais nova (no Edge, da 0.3.1). Se você já usava a
-extensão carregada pela pasta, remova-a, para as duas não capturarem o mesmo download.
+extensão carregada pela pasta, remova-a, para as duas não capturarem o mesmo download. Na versão da Microsoft Store,
+[conecte o navegador](docs/extensao.md#conectar-ao-rusc-da-microsoft-store) e deixe o Rusc aberto na bandeja.
 [Mais sobre a extensão](docs/extensao.md#instalar-a-extensão).
 
 </details>
@@ -253,7 +260,8 @@ primeira coisa a tentar.
 <details>
 <summary><b>Onde ficam a lista e as configurações?</b></summary>
 
-Em `%LOCALAPPDATA%\Rusc Downloader`, só no seu PC. O registro para investigar problemas é o `rusc-core.log`, na mesma
+Em `%LOCALAPPDATA%\Rusc Downloader`, só no seu PC (na versão da Microsoft Store, em
+[outra pasta](docs/guia.md#versão-da-microsoft-store)). O registro para investigar problemas é o `rusc-core.log`, na mesma
 pasta.
 
 </details>
@@ -275,9 +283,7 @@ pasta.
 ## O que vem por aí
 
 - Vídeos: listas de reprodução inteiras e sites que exigem login.
-- Versão na Microsoft Store, para o Windows 11, em preparação. Quem assina é a loja, sem o aviso do
-  SmartScreen.
-- Assinatura digital do Windows no instalador, também para o SmartScreen.
+- Assinatura digital do Windows no instalador, para o SmartScreen não avisar também nele.
 
 Tem uma ideia? [Conte aqui](../../issues/new/choose).
 
