@@ -50,7 +50,8 @@ Além disso:
 
 - Mantenha cada pull request num assunto só.
 - Inclua testes quando mudar o comportamento do núcleo, do protocolo ou das regras da extensão.
-- Atualize o `README.md` e os arquivos de `docs/` junto se a mudança afetar recursos, uso, build ou estrutura do projeto.
+- Atualize o `README.md`, a versão em inglês (`README.en.md`) e os arquivos de `docs/` junto se a mudança afetar recursos,
+  uso, build ou estrutura do projeto.
 - Se mexer na janela, inclua uma captura de tela e siga o [guia de acessibilidade](ACCESSIBILITY.md#ao-mudar-a-interface).
 - Escreva textos da interface, comentários e documentação em português (Brasil). Texto novo da interface
   precisa também da tradução em `crates/rusc-i18n/lang/en.txt` ou, na extensão, em `extension/_locales`;

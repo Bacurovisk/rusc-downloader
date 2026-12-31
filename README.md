@@ -1,3 +1,5 @@
+<p align="right"><b>Português</b> · <a href="README.en.md">English</a></p>
+
 <p align="center"><img src="docs/imagens/icone.png" width="104" alt="Ícone do Rusc Downloader"></p>
 
 <h1 align="center">Rusc Downloader</h1>
